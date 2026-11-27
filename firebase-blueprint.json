@@ -1,0 +1,141 @@
+{
+  "entities": {
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Private authenticated student profile stored under users/{userId}/private/profile.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "nickname": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "mathVariant": { "type": "string", "enum": ["standard", "basic"], "maxLength": 20 },
+        "englishCourse": { "type": "string", "maxLength": 40 },
+        "bengaliCourse": { "type": "string", "maxLength": 40 },
+        "onboardingCompleted": { "type": "boolean" },
+        "totalXp": { "type": "integer" },
+        "streakDays": { "type": "integer" },
+        "longestStreak": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "email",
+        "nickname",
+        "mathVariant",
+        "englishCourse",
+        "bengaliCourse",
+        "onboardingCompleted",
+        "totalXp",
+        "streakDays",
+        "longestStreak",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserCloudState": {
+      "title": "UserCloudState",
+      "description": "Full cloud backup snapshot of a signed-in student's study syllabus progress, exams, timetable availability, goals, mock papers, and mistake log.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "selectedSubjectIds": { "type": "array" },
+        "profile": { "type": "object" },
+        "exams": { "type": "array" },
+        "availability": { "type": "array" },
+        "chapterProgress": { "type": "array" },
+        "studyGoals": { "type": "array" },
+        "paperScores": { "type": "array" },
+        "mistakes": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "selectedSubjectIds",
+        "profile",
+        "exams",
+        "availability",
+        "chapterProgress",
+        "studyGoals",
+        "paperScores",
+        "mistakes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PeerQuestion": {
+      "title": "PeerQuestion",
+      "description": "Student-submitted CBSE Class 10 doubt question visible to signed-in cohort peers without exposing PII.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "details": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "hasImage": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["open", "resolved"], "maxLength": 20 },
+        "visibility": { "type": "string", "enum": ["cohort"], "maxLength": 12 },
+        "acceptedAnswerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "authorUid",
+        "authorName",
+        "subjectId",
+        "chapterId",
+        "title",
+        "details",
+        "hasImage",
+        "status",
+        "visibility",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PeerAnswer": {
+      "title": "PeerAnswer",
+      "description": "Peer explanation posted in reply to a PeerQuestion.",
+      "type": "object",
+      "properties": {
+        "questionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "hasImage": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "questionId",
+        "authorUid",
+        "authorName",
+        "body",
+        "hasImage",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/private/profile": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Owner-only student identity and XP/streak profile containing private email PII."
+    },
+    "/users/{userId}/private/cloudState": {
+      "schema": { "$ref": "#/entities/UserCloudState" },
+      "description": "Owner-only native-map cloud backup of the student's study state across installs and devices."
+    },
+    "/peerQuestions/{questionId}": {
+      "schema": { "$ref": "#/entities/PeerQuestion" },
+      "description": "Cohort-visible peer Q&A doubts without author PII."
+    },
+    "/peerQuestions/{questionId}/answers/{answerId}": {
+      "schema": { "$ref": "#/entities/PeerAnswer" },
+      "description": "Peer answers gated against parent PeerQuestion existence and state."
+    }
+  }
+}

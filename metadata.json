@@ -1,0 +1,10 @@
+{
+  "name": "PREPZO — CBSE Class 10 Study Planner",
+  "description": "**PREPZO: Your Exam. Your Game. Your Future.**\n\nPREPZO is a smart study companion built for CBSE Class 10 students. Add your exam dates, subjects and free hours, and it builds a daily plan that tells you what to study and why.\n\nIt schedules revision before you forget, keeps track of your mistakes and shows which chapters need more work. Missed a day? Your plan adjusts to fit the time you have left, without piling everything onto tomorrow.\n\n**With PREPZO, you can:**\n\n- 📅 Count down to every exam\n- ✅ Follow a clear daily study plan\n- 🔁 Revise chapters at the right time\n- 📝 Practise questions and take mock tests\n- 🎯 Find weak areas and fix mistakes\n- 📈 Track your real progress\n\n**Plan smart. Revise on time. Walk in ready.**\n\n**Short version (for a social media bio):**\nYour Class 10 study buddy 🎯 Daily plans, smart revision and progress tracking. Plan smart. Walk in ready.\n\n**One line:**\nPREPZO turns your Class 10 syllabus into a daily plan that adapts to you.\n\nThese describe the planned product. If it isn't built yet, add \"Coming soon\" and list only the features you're actually working on.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

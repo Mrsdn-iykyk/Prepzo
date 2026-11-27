@@ -1,0 +1,825 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { User as FirebaseUser } from 'firebase/auth';
+import {
+  BarChart3,
+  Bell,
+  BookOpen,
+  Calendar,
+  CheckCircle2,
+  ClipboardList,
+  Cloud,
+  FileSpreadsheet,
+  Home,
+  Lock,
+  LogOut,
+  Moon,
+  Settings,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  Trophy,
+  User,
+  WifiOff,
+} from 'lucide-react';
+import {
+  apiRequest,
+  flushOfflineQueue,
+  getOfflineQueue,
+  getStoredToken,
+  setStoredToken,
+} from './lib/api';
+import { useTheme } from './lib/theme';
+import { selectNextUpcomingExam } from './engine/examCountdown';
+import type { DashboardBundle, PrimaryTab, ProfileModalTab } from './types/app';
+import {
+  backupBundleToFirestore,
+  restoreBackupFromFirestore,
+  signInWithGooglePopup,
+  signOutFirebase,
+  subscribeFirebaseAuth,
+} from './firebase/cloudSync';
+import { PWAInstallButton } from './pwa/PWAInstallButton';
+import { OfflineIndicator } from './pwa/OfflineIndicator';
+import { LandingAndAuth } from './components/LandingAndAuth';
+import { OnboardingFlow } from './components/OnboardingFlow';
+import { TodayView } from './components/TodayView';
+import { SyllabusView } from './components/SyllabusView';
+import { PracticeAndMistakesView } from './components/PracticeAndMistakesView';
+import { TestsView } from './components/TestsView';
+import { CompeteView } from './components/CompeteView';
+import { ProgressView } from './components/ProgressView';
+import { ProfileMenuModals } from './components/ProfileMenuModals';
+import { AstraAiDrawer, type AiDrawerTriggerOptions } from './components/AstraAiDrawer';
+import { FocusSessionModal } from './components/FocusSessionModal';
+import { ConfettiCelebration, type CelebrationEvent } from './components/ConfettiCelebration';
+
+const NAV_ITEMS: Array<{ id: PrimaryTab; label: string; Icon: typeof Home }> = [
+  { id: 'today', label: 'Today', Icon: Home },
+  { id: 'syllabus', label: 'Syllabus', Icon: BookOpen },
+  { id: 'practice', label: 'Practice', Icon: ClipboardList },
+  { id: 'tests', label: 'Tests', Icon: FileSpreadsheet },
+  { id: 'compete', label: 'Compete', Icon: Trophy },
+  { id: 'progress', label: 'Progress', Icon: BarChart3 },
+];
+
+export default function App() {
+  const { theme, toggleTheme } = useTheme();
+  const [bundle, setBundle] = useState<DashboardBundle | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [authed, setAuthed] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<PrimaryTab>('today');
+  const [selectedChapterId, setSelectedChapterId] = useState<string | null>(null);
+  const [profileModal, setProfileModal] = useState<ProfileModalTab>(null);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+
+  // Global Astra AI Drawer state
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiMode, setAiMode] = useState<'chat' | 'quiz'>('chat');
+  const [aiChapterId, setAiChapterId] = useState<string | null>(null);
+  const [aiQuizMode, setAiQuizMode] = useState<
+    'concept_check' | 'question_accuracy' | 'chapter_test'
+  >('concept_check');
+  const [aiPrompt, setAiPrompt] = useState('');
+
+  // Bound Master Focus cockpit state
+  const [focusOpen, setFocusOpen] = useState(false);
+  const [focusInitialChapterId, setFocusInitialChapterId] = useState<string | null>(null);
+  const [focusInitialMinutes, setFocusInitialMinutes] = useState<number | null>(null);
+
+  // Global celebratory confetti banner
+  const [celebration, setCelebration] = useState<CelebrationEvent | null>(null);
+  const triggerCelebration = useCallback((title: string, subtitle?: string) => {
+    setCelebration({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      title,
+      subtitle,
+    });
+  }, []);
+
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [offlineCount, setOfflineCount] = useState(() => getOfflineQueue().length);
+
+  // Firebase Cloud Sync state
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(null);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const lastSyncedSigRef = useRef<string>('');
+
+  const loadBundle = useCallback(async (checkSessionFirst = false) => {
+    setLoadError(null);
+    try {
+      if (checkSessionFirst) {
+        const session = await apiRequest<{ authenticated: boolean }>('/api/auth/session');
+        if (!session.authenticated) {
+          setAuthed(false);
+          setBundle(null);
+          return;
+        }
+      }
+      const data = await apiRequest<DashboardBundle>('/api/me');
+      setBundle(data);
+      setAuthed(true);
+      setOfflineCount(getOfflineQueue().length);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.toLowerCase().includes('authentication')) {
+        setAuthed(false);
+        setBundle(null);
+      } else {
+        setLoadError(msg || 'Could not load study plan.');
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+  }, [activeTab]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1' && !getStoredToken()) {
+      apiRequest<{ token: string }>('/api/auth/demo', {
+        method: 'POST',
+        body: { mode: 'student' },
+      })
+        .then((res) => {
+          setStoredToken(res.token);
+          return loadBundle(false);
+        })
+        .catch(() => loadBundle(true));
+    } else {
+      loadBundle(true);
+    }
+  }, [loadBundle]);
+
+  useEffect(() => {
+    const onOnline = async () => {
+      setIsOnline(true);
+      const flushed = await flushOfflineQueue();
+      setOfflineCount(getOfflineQueue().length);
+      if (flushed > 0) loadBundle();
+    };
+    const onOffline = () => {
+      setIsOnline(false);
+      setOfflineCount(getOfflineQueue().length);
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [loadBundle]);
+
+  useEffect(() => {
+    const unsub = subscribeFirebaseAuth((user) => {
+      setFirebaseUser(user);
+    });
+    return () => unsub();
+  }, []);
+
+  // Debounced auto-sync to Google Cloud Firestore whenever a Firebase-verified user's bundle updates
+  useEffect(() => {
+    if (!authed || !bundle || !firebaseUser?.emailVerified || !firebaseUser.email) return;
+    const sig = JSON.stringify({
+      xp: bundle.gamification.totalXp,
+      streak: bundle.gamification.streakDays,
+      subs: bundle.selectedSubjectIds,
+      ch: bundle.chapters.filter((c) => c.state !== 'not_started').length,
+      goals: bundle.studyGoals.length,
+      mistakes: bundle.mistakes.length,
+      papers: bundle.paperScores.length,
+      tasks: bundle.tasks.filter((t) => t.status === 'done' || t.status === 'partly_done').length,
+    });
+    if (sig === lastSyncedSigRef.current) return;
+
+    const timer = window.setTimeout(async () => {
+      try {
+        await backupBundleToFirestore(firebaseUser.uid, firebaseUser.email!, bundle);
+        lastSyncedSigRef.current = sig;
+        setLastCloudSyncAt(new Date().toISOString());
+        setSyncError(null);
+      } catch (err) {
+        setSyncError(err instanceof Error ? err.message : 'Cloud backup deferred.');
+      }
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
+  }, [authed, bundle, firebaseUser]);
+
+  async function handleConnectGoogle() {
+    setSyncBusy(true);
+    setSyncError(null);
+    try {
+      const { user } = await signInWithGooglePopup();
+      if (bundle && user.email) {
+        await backupBundleToFirestore(user.uid, user.email, bundle);
+        setLastCloudSyncAt(new Date().toISOString());
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not link Google account.';
+      if (!msg.includes('popup-closed-by-user')) {
+        setSyncError(msg);
+      }
+    } finally {
+      setSyncBusy(false);
+    }
+  }
+
+  async function handleManualBackup() {
+    if (!firebaseUser?.email || !bundle) return;
+    setSyncBusy(true);
+    setSyncError(null);
+    try {
+      await backupBundleToFirestore(firebaseUser.uid, firebaseUser.email, bundle);
+      setLastCloudSyncAt(new Date().toISOString());
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Cloud backup failed.');
+    } finally {
+      setSyncBusy(false);
+    }
+  }
+
+  async function handleManualRestore() {
+    if (!firebaseUser) return;
+    setSyncBusy(true);
+    setSyncError(null);
+    try {
+      const snap = await restoreBackupFromFirestore(firebaseUser.uid);
+      if (!snap) {
+        setSyncError('No Google Cloud backup snapshot found for this account yet.');
+        return;
+      }
+      await apiRequest('/api/cloud/restore', { method: 'POST', body: snap });
+      await loadBundle(false);
+      setLastCloudSyncAt(new Date().toISOString());
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Cloud restore failed.');
+    } finally {
+      setSyncBusy(false);
+    }
+  }
+
+  async function handleLogout() {
+    await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    await signOutFirebase().catch(() => {});
+    setStoredToken('');
+    setAuthed(false);
+    setBundle(null);
+    setProfileMenuOpen(false);
+  }
+
+  function handleOpenChapter(chapterId: string) {
+    setSelectedChapterId(chapterId);
+    setActiveTab('syllabus');
+  }
+
+  function handleOpenAi(opts: AiDrawerTriggerOptions = {}) {
+    setAiMode(opts.mode ?? 'chat');
+    setAiChapterId(opts.chapterId ?? selectedChapterId ?? bundle?.chapters[0]?.chapterId ?? null);
+    setAiQuizMode(opts.quizMode ?? 'concept_check');
+    setAiPrompt(opts.prompt ?? '');
+    setAiOpen(true);
+  }
+
+  function handleStartFocus(chapterId?: string | null, plannedMinutes?: number | null) {
+    setFocusInitialChapterId(chapterId ?? selectedChapterId ?? bundle?.chapters[0]?.chapterId ?? null);
+    setFocusInitialMinutes(plannedMinutes ?? null);
+    setFocusOpen(true);
+  }
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[#F4F6FB] dark:bg-[#090D16] p-6 max-w-5xl mx-auto space-y-4">
+        <div className="h-10 w-40 bg-slate-200 dark:bg-slate-800 rounded-xl animate-pulse" />
+        <div className="h-28 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl animate-pulse" />
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-7 h-72 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl animate-pulse" />
+          <div className="lg:col-span-5 h-72 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl animate-pulse" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!authed && loadError) {
+    return (
+      <div className="min-h-screen bg-[#F4F6FB] dark:bg-[#090D16] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 text-center">
+          <h1 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+            Connection issue
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-300">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              loadBundle();
+            }}
+            className="min-h-[44px] px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authed || !bundle) {
+    return (
+      <LandingAndAuth
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onAuthenticated={() => {
+          setLoading(true);
+          loadBundle();
+        }}
+      />
+    );
+  }
+
+  if (!bundle.profile.onboardingCompleted) {
+    return (
+      <OnboardingFlow
+        bundle={bundle}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onComplete={loadBundle}
+      />
+    );
+  }
+
+  const unreadCount = bundle.notifications.filter((n) => !n.isRead).length;
+  const nextExamSummary = selectNextUpcomingExam(bundle.exams);
+
+  return (
+    <div className="min-h-screen bg-[#F4F6FB] dark:bg-[#090D16] text-slate-900 dark:text-slate-100 flex flex-col md:flex-row">
+      {/* Desktop Sidebar & Tablet Narrow Rail */}
+      <aside className="hidden md:flex md:flex-col md:w-20 lg:w-64 shrink-0 bg-white dark:bg-[#0D1322] border-r border-slate-200 dark:border-slate-800 sticky top-0 h-screen justify-between">
+        <div className="p-3 lg:p-5 space-y-5">
+          <div className="px-2 flex items-center justify-between gap-2">
+            <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white hidden lg:inline">
+              PREPZO
+            </span>
+            <span className="font-display text-base font-bold text-indigo-600 dark:text-indigo-400 lg:hidden block text-center w-full">
+              PZ
+            </span>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="hidden lg:flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              {theme === 'dark' ? (
+                <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" />
+              ) : (
+                <Moon className="w-4 h-4 text-indigo-600" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => handleOpenAi({ mode: 'chat' })}
+              className="w-full min-h-[44px] px-3 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white flex items-center justify-center lg:justify-start gap-2.5 text-sm font-semibold transition-colors shadow-xs"
+            >
+              <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="hidden lg:inline">Ask PREPZO AI</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleStartFocus()}
+              className={`w-full min-h-[42px] px-3 py-2 rounded-xl border flex items-center justify-center lg:justify-start gap-2.5 text-xs font-semibold transition-colors ${
+                bundle.activeFocusSession
+                  ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Lock className="w-4 h-4 shrink-0 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+              <span className="hidden lg:inline truncate">
+                {bundle.activeFocusSession ? 'Focus Active · Resume' : 'Master Focus'}
+              </span>
+            </button>
+          </div>
+
+          <nav aria-label="Primary navigation" className="space-y-1">
+            {NAV_ITEMS.map(({ id, label, Icon }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(id);
+                    window.scrollTo({ top: 0 });
+                  }}
+                  aria-current={active ? 'page' : undefined}
+                  className={`w-full min-h-[44px] px-3 py-2.5 rounded-xl flex items-center justify-center lg:justify-start gap-3 text-sm font-semibold transition-colors ${
+                    active
+                      ? 'bg-indigo-600/10 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-5 h-5 shrink-0" aria-hidden="true" />
+                  <span className="hidden lg:inline">{label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Profile & Secondary menu */}
+        <div className="p-3 lg:p-4 border-t border-slate-200 dark:border-slate-800 space-y-1">
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            className="lg:hidden w-full min-h-[40px] px-3 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setProfileModal('exams')}
+            className="w-full min-h-[40px] px-3 rounded-xl flex items-center justify-center lg:justify-between gap-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <span className="flex items-center gap-3">
+              <Calendar className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="hidden lg:inline">Exams</span>
+            </span>
+            {nextExamSummary && (
+              <span className="hidden lg:inline font-mono text-[11px] font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
+                {nextExamSummary.shortBadge}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setProfileModal('notifications')}
+            className="w-full min-h-[40px] px-3 rounded-xl flex items-center justify-center lg:justify-start gap-3 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <Bell className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="hidden lg:inline">
+              Notifications{unreadCount > 0 ? ` (${unreadCount})` : ''}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setProfileModal('settings')}
+            className="w-full min-h-[40px] px-3 rounded-xl flex items-center justify-center lg:justify-start gap-3 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <Settings className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="hidden lg:inline">Settings</span>
+          </button>
+          {bundle.user.role === 'admin' && (
+            <button
+              type="button"
+              onClick={() => setProfileModal('admin')}
+              className="w-full min-h-[40px] px-3 rounded-xl flex items-center justify-center lg:justify-start gap-3 text-xs font-semibold text-violet-600 dark:text-violet-400 hover:bg-violet-500/10"
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="hidden lg:inline">Admin verifier</span>
+            </button>
+          )}
+          <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2 px-1">
+            <div className="hidden lg:flex items-center justify-between gap-2">
+              <PWAInstallButton compact />
+              {firebaseUser && (
+                <span
+                  title={lastCloudSyncAt ? `Cloud backed up ${lastCloudSyncAt.slice(11, 16)}` : 'Google Cloud Sync active'}
+                  className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
+                >
+                  <Cloud className="w-3 h-3" aria-hidden="true" />
+                  <span>Cloud</span>
+                </span>
+              )}
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setProfileModal('profile')}
+                className="min-h-[44px] flex items-center gap-2 text-left min-w-0"
+              >
+                <span
+                  className="w-7 h-7 rounded-full text-white text-xs font-bold flex items-center justify-center shrink-0"
+                  style={{ backgroundColor: bundle.profile.avatarColor }}
+                >
+                  {bundle.profile.nickname.slice(0, 1).toUpperCase()}
+                </span>
+                <span className="hidden lg:block text-xs font-semibold text-slate-900 dark:text-white truncate">
+                  {bundle.profile.nickname}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                aria-label="Sign out"
+                className="hidden lg:flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-500"
+              >
+                <LogOut className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Mobile Compact Header */}
+      <header className="md:hidden sticky top-0 z-30 h-[54px] bg-white dark:bg-[#0D1322] border-b border-slate-200 dark:border-slate-800 px-3 flex items-center justify-between gap-2">
+        <span className="font-display text-base font-bold text-slate-900 dark:text-white">
+          PREPZO
+        </span>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <div className="hidden sm:block">
+            <PWAInstallButton compact />
+          </div>
+          <button
+            type="button"
+            onClick={() => handleStartFocus()}
+            aria-label="Open Master Focus"
+            className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+          >
+            <Lock className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+            <span>Focus</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleOpenAi({ mode: 'chat' })}
+            aria-label="Open PREPZO AI"
+            className="min-h-[38px] px-2.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+          >
+            <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>AI</span>
+          </button>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 shrink-0"
+          >
+            {theme === 'dark' ? (
+              <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" />
+            ) : (
+              <Moon className="w-4 h-4 text-indigo-600" aria-hidden="true" />
+            )}
+          </button>
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setProfileMenuOpen((v) => !v)}
+              aria-expanded={profileMenuOpen}
+              aria-label="Open profile menu"
+              className="min-h-[40px] px-2 flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white"
+            >
+              <User className="w-4 h-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+              <span className="hidden sm:inline max-w-[76px] truncate">{bundle.profile.nickname}</span>
+            </button>
+            {profileMenuOpen && (
+              <div className="absolute right-0 mt-1 w-52 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-1.5 z-50">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileModal('exams');
+                    setProfileMenuOpen(false);
+                  }}
+                  className="w-full min-h-[44px] px-3 text-left text-xs font-medium rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  Exams date sheet
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileModal('notifications');
+                    setProfileMenuOpen(false);
+                  }}
+                  className="w-full min-h-[44px] px-3 text-left text-xs font-medium rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  Notifications ({unreadCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileModal('profile');
+                    setProfileMenuOpen(false);
+                  }}
+                  className="w-full min-h-[44px] px-3 text-left text-xs font-medium rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  Profile
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileModal('settings');
+                    setProfileMenuOpen(false);
+                  }}
+                  className="w-full min-h-[44px] px-3 text-left text-xs font-medium rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  Settings &amp; data export
+                </button>
+                {bundle.user.role === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileModal('admin');
+                      setProfileMenuOpen(false);
+                    }}
+                    className="w-full min-h-[44px] px-3 text-left text-xs font-semibold text-violet-600 dark:text-violet-400 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    Admin verifier
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="w-full min-h-[44px] px-3 text-left text-xs font-semibold text-rose-600 dark:text-rose-400 rounded-lg hover:bg-rose-500/10"
+                >
+                  Sign out
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6 pb-24 md:pb-10 max-w-6xl w-full mx-auto space-y-4">
+        {(!isOnline || offlineCount > 0) && (
+          <div
+            role="status"
+            className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-700 dark:text-amber-300 flex items-center justify-between gap-3"
+          >
+            <span className="inline-flex items-center gap-2 font-medium">
+              <WifiOff className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>
+                {!isOnline
+                  ? 'You are offline — unsent study updates are safely kept locally.'
+                  : `${offlineCount} offline update(s) waiting to sync.`}
+              </span>
+            </span>
+            {isOnline && offlineCount > 0 && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await flushOfflineQueue();
+                  setOfflineCount(getOfflineQueue().length);
+                  await loadBundle();
+                }}
+                className="min-h-[36px] px-3 rounded-lg bg-white dark:bg-slate-900 border border-amber-500/30 font-semibold"
+              >
+                Sync now
+              </button>
+            )}
+          </div>
+        )}
+
+        {loadError && (
+          <div
+            role="alert"
+            className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between"
+          >
+            <span>{loadError}</span>
+            <button type="button" onClick={() => loadBundle(false)} className="underline font-semibold">
+              Retry
+            </button>
+          </div>
+        )}
+
+        {activeTab === 'today' && (
+          <TodayView
+            bundle={bundle}
+            onRefresh={loadBundle}
+            onOpenChapter={handleOpenChapter}
+            onOpenExams={() => setProfileModal('exams')}
+            onOpenCompete={() => setActiveTab('compete')}
+            onOpenPractice={() => setActiveTab('practice')}
+            onOpenAi={handleOpenAi}
+            onStartFocus={handleStartFocus}
+            onCelebrate={triggerCelebration}
+          />
+        )}
+        {activeTab === 'syllabus' && (
+          <SyllabusView
+            bundle={bundle}
+            selectedChapterId={selectedChapterId}
+            onSelectChapter={setSelectedChapterId}
+            onRefresh={loadBundle}
+            onOpenAi={handleOpenAi}
+            onStartFocus={handleStartFocus}
+            onOpenSubjectsModal={() => setProfileModal('exams')}
+            onCelebrate={triggerCelebration}
+          />
+        )}
+        {activeTab === 'practice' && (
+          <PracticeAndMistakesView bundle={bundle} onRefresh={loadBundle} />
+        )}
+        {activeTab === 'tests' && <TestsView bundle={bundle} onRefresh={loadBundle} />}
+        {activeTab === 'compete' && (
+          <CompeteView
+            bundle={bundle}
+            onRefresh={loadBundle}
+            onOpenChapter={handleOpenChapter}
+            onOpenAi={handleOpenAi}
+            onCelebrate={triggerCelebration}
+          />
+        )}
+        {activeTab === 'progress' && (
+          <ProgressView
+            bundle={bundle}
+            onRefresh={loadBundle}
+            onOpenChapter={handleOpenChapter}
+          />
+        )}
+
+        <footer className="pt-8 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            <span>PREPZO · Independent CBSE Class 10 planner (not affiliated with CBSE)</span>
+          </span>
+          <span>Scores reflect recent evidence and never predict board marks.</span>
+        </footer>
+      </main>
+
+      {/* Mobile Bottom Navigation Bar (6 items, 62px height) */}
+      <nav
+        aria-label="Mobile navigation"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-[62px] bg-white dark:bg-[#0D1322] border-t border-slate-200 dark:border-slate-800 grid grid-cols-6 items-center"
+      >
+        {NAV_ITEMS.map(({ id, label, Icon }) => {
+          const active = activeTab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveTab(id)}
+              aria-current={active ? 'page' : undefined}
+              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+                active
+                  ? 'text-indigo-600 dark:text-indigo-400 font-semibold'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <Icon className="w-4 h-4" aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      <ProfileMenuModals
+        bundle={bundle}
+        activeTab={profileModal}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onClose={() => setProfileModal(null)}
+        onRefresh={loadBundle}
+        onAccountDeleted={() => {
+          setAuthed(false);
+          setBundle(null);
+          setProfileModal(null);
+        }}
+        firebaseEmail={firebaseUser?.email ?? null}
+        lastCloudSyncAt={lastCloudSyncAt}
+        syncBusy={syncBusy}
+        syncError={syncError}
+        onConnectGoogle={handleConnectGoogle}
+        onManualBackup={handleManualBackup}
+        onManualRestore={handleManualRestore}
+      />
+
+      <AstraAiDrawer
+        open={aiOpen}
+        onClose={() => setAiOpen(false)}
+        bundle={bundle}
+        initialMode={aiMode}
+        initialChapterId={aiChapterId}
+        initialQuizMode={aiQuizMode}
+        initialPrompt={aiPrompt}
+        onRefresh={loadBundle}
+      />
+
+      <FocusSessionModal
+        open={focusOpen}
+        onClose={() => setFocusOpen(false)}
+        bundle={bundle}
+        initialChapterId={focusInitialChapterId}
+        initialMinutes={focusInitialMinutes}
+        onRefresh={loadBundle}
+        onCelebrate={triggerCelebration}
+      />
+
+      <ConfettiCelebration
+        celebration={celebration}
+        onDismiss={() => setCelebration(null)}
+      />
+
+      <OfflineIndicator />
+    </div>
+  );
+}
