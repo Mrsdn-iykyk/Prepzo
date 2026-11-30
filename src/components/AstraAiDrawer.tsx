@@ -198,6 +198,11 @@ export function AstraAiDrawer({
   const [input, setInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [failedRetryPayload, setFailedRetryPayload] = useState<{
+    prompt: string;
+    attachments: AttachmentItem[];
+    historySnapshot: Array<{ role: 'user' | 'model'; text: string }>;
+  } | null>(null);
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
   const [persistAttachments, setPersistAttachments] = useState(true);
   const [deepMode, setDeepMode] = useState(true);
@@ -431,25 +436,35 @@ export function AstraAiDrawer({
     }
   }
 
-  async function sendChatPrompt(textToSend: string) {
+  async function sendChatPrompt(
+    textToSend: string,
+    retryOpts?: {
+      attachments: AttachmentItem[];
+      historySnapshot: Array<{ role: 'user' | 'model'; text: string }>;
+    }
+  ) {
     const trimmed = textToSend.trim();
-    if ((!trimmed && attachments.length === 0) || chatBusy) return;
+    const currentAttachments = retryOpts ? retryOpts.attachments : [...attachments];
+    if ((!trimmed && currentAttachments.length === 0) || chatBusy) return;
 
-    const currentAttachments = [...attachments];
     const attachedNames = currentAttachments.map((a) => a.name);
     const displayPrompt =
       trimmed || `Analyze ${attachedNames.length} attached file${attachedNames.length === 1 ? '' : 's'}`;
 
-    const nextMessages: ChatMessage[] = [
-      ...messages,
-      { role: 'user', text: displayPrompt, attachedNames },
-    ];
-    setMessages(nextMessages);
-    setInput('');
-    if (!persistAttachments) {
-      setAttachments([]);
+    const historyForRequest = retryOpts
+      ? retryOpts.historySnapshot
+      : messages.slice(-24).map((m) => ({ role: m.role, text: m.text }));
+
+    const nextMessages: ChatMessage[] = retryOpts
+      ? messages
+      : [...messages, { role: 'user', text: displayPrompt, attachedNames }];
+
+    if (!retryOpts) {
+      setMessages(nextMessages);
+      setInput('');
     }
     setChatError(null);
+    setFailedRetryPayload(null);
     setChatBusy(true);
 
     try {
@@ -467,7 +482,7 @@ export function AstraAiDrawer({
         body: {
           prompt: trimmed,
           chapterId: effectiveGuest ? null : chapterId || null,
-          history: messages.slice(-24).map((m) => ({ role: m.role, text: m.text })),
+          history: historyForRequest,
           attachments: payloadAttachments,
           deepMode,
         },
@@ -477,6 +492,9 @@ export function AstraAiDrawer({
         { role: 'model', text: res.reply, actionSummary: res.actionSummary },
       ];
       setMessages(updatedMessages);
+      if (!retryOpts && !persistAttachments) {
+        setAttachments([]);
+      }
       if (res.planUpdated && onRefresh) {
         await onRefresh();
       }
@@ -485,6 +503,11 @@ export function AstraAiDrawer({
       }
     } catch (err) {
       setChatError(err instanceof Error ? err.message : 'PREPZO AI Guru is currently unavailable.');
+      setFailedRetryPayload({
+        prompt: trimmed,
+        attachments: currentAttachments,
+        historySnapshot: historyForRequest,
+      });
     } finally {
       setChatBusy(false);
     }
@@ -1072,10 +1095,26 @@ export function AstraAiDrawer({
               {(chatError || micError) && (
                 <div
                   role="alert"
-                  className="p-3.5 rounded-xl bg-rose-500/12 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2"
+                  className="p-3.5 rounded-xl bg-rose-500/12 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-start justify-between gap-3"
                 >
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                  <span>{chatError || micError}</span>
+                  <div className="flex items-start gap-2 min-w-0">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>{chatError || micError}</span>
+                  </div>
+                  {chatError && failedRetryPayload && !chatBusy && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void sendChatPrompt(failedRetryPayload.prompt, {
+                          attachments: failedRetryPayload.attachments,
+                          historySnapshot: failedRetryPayload.historySnapshot,
+                        })
+                      }
+                      className="shrink-0 px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold hover:bg-rose-500 press-scale"
+                    >
+                      Retry
+                    </button>
+                  )}
                 </div>
               )}
               <div ref={messagesEndRef} />

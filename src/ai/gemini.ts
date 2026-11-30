@@ -3,11 +3,14 @@ import {
   normalizeBase64Payload,
   type AiAttachmentInput,
 } from '../engine/aiAttachments';
+import { runWithModelResilience } from '../engine/geminiResilience';
 import { extractImageMimeAndBase64, stripLatexForSpeech } from '../engine/voice';
 
 const MODEL = 'gemini-4-hydrogen';
+const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
 const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
 const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+const TTS_FALLBACK_MODEL = 'gemini-3.8-flash-tts';
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -63,12 +66,17 @@ async function resolveAttachmentParts(
       });
     } else {
       const bytes = Buffer.from(cleanB64, 'base64');
-      const uploaded = await ai.files.upload({
-        file: new Blob([bytes], { type: att.mimeType }),
-        config: {
-          mimeType: att.mimeType,
-          displayName: att.name,
-        },
+      const { result: uploaded } = await runWithModelResilience({
+        models: ['files-upload'],
+        retriesPerModel: 2,
+        runModel: async () =>
+          ai.files.upload({
+            file: new Blob([bytes], { type: att.mimeType }),
+            config: {
+              mimeType: att.mimeType,
+              displayName: att.name,
+            },
+          }),
       });
       if (uploaded.uri) {
         parts.push({
@@ -324,18 +332,23 @@ export async function askAstraTutor(params: {
   const actionSummaries: string[] = [];
 
   for (let round = 0; round < 3; round++) {
-    const response = await ai.models.generateContent({
-      model: MODEL,
-      contents: contents as never,
-      config: {
-        systemInstruction,
-        ...(executePlanAction
-          ? { tools: [{ functionDeclarations: TIMETABLE_TOOL_DECLARATIONS }] }
-          : {}),
-        thinkingConfig: {
-          thinkingLevel: useDeepReasoning ? ThinkingLevel.HIGH : ThinkingLevel.LOW,
-        },
-      },
+    const { result: response } = await runWithModelResilience({
+      models: [MODEL, FALLBACK_MODEL],
+      retriesPerModel: 2,
+      runModel: (activeModel) =>
+        ai.models.generateContent({
+          model: activeModel,
+          contents: contents as never,
+          config: {
+            systemInstruction,
+            ...(executePlanAction
+              ? { tools: [{ functionDeclarations: TIMETABLE_TOOL_DECLARATIONS }] }
+              : {}),
+            thinkingConfig: {
+              thinkingLevel: useDeepReasoning ? ThinkingLevel.HIGH : ThinkingLevel.LOW,
+            },
+          },
+        }),
     });
 
     const calls = response.functionCalls;
@@ -409,48 +422,53 @@ export async function generateChapterQuiz(params: {
         ? 'CBSE board-style application, assertion/numerical reasoning, and higher-order thinking'
         : 'CBSE Class 10 board & previous-year pattern practice questions';
 
-  const response = await ai.models.generateContent({
-    model: MODEL,
-    contents: `Create ${count} original CBSE Class 10 multiple-choice questions for Subject "${params.subjectName}", Chapter "${params.chapterTitle}" (Key topics: ${params.topics.join(', ')}). Focus on ${modeDescription}. For Mathematics/Science formulas use standard Unicode or inline $...$ LaTeX. For Bengali subject, write questions and options in Bengali (with clear English hints if grammatical). Each question must have exactly 4 distinct options.`,
-    config: {
-      systemInstruction:
-        'You are an expert CBSE Class 10 assessment author. Produce accurate, unambiguous original board-aligned questions with concise explanations and a 1-sentence mistake-prevention fix rule.',
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          questions: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                id: { type: Type.STRING },
-                question: { type: Type.STRING },
-                options: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
+  const { result: response } = await runWithModelResilience({
+    models: [MODEL, FALLBACK_MODEL],
+    retriesPerModel: 2,
+    runModel: (activeModel) =>
+      ai.models.generateContent({
+        model: activeModel,
+        contents: `Create ${count} original CBSE Class 10 multiple-choice questions for Subject "${params.subjectName}", Chapter "${params.chapterTitle}" (Key topics: ${params.topics.join(', ')}). Focus on ${modeDescription}. For Mathematics/Science formulas use standard Unicode or inline $...$ LaTeX. For Bengali subject, write questions and options in Bengali (with clear English hints if grammatical). Each question must have exactly 4 distinct options.`,
+        config: {
+          systemInstruction:
+            'You are an expert CBSE Class 10 assessment author. Produce accurate, unambiguous original board-aligned questions with concise explanations and a 1-sentence mistake-prevention fix rule.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              questions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: { type: Type.STRING },
+                    question: { type: Type.STRING },
+                    options: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    correctIndex: { type: Type.INTEGER },
+                    explanation: { type: Type.STRING },
+                    conceptTag: { type: Type.STRING },
+                    fixRule: { type: Type.STRING },
+                  },
+                  required: [
+                    'id',
+                    'question',
+                    'options',
+                    'correctIndex',
+                    'explanation',
+                    'conceptTag',
+                    'fixRule',
+                  ],
                 },
-                correctIndex: { type: Type.INTEGER },
-                explanation: { type: Type.STRING },
-                conceptTag: { type: Type.STRING },
-                fixRule: { type: Type.STRING },
               },
-              required: [
-                'id',
-                'question',
-                'options',
-                'correctIndex',
-                'explanation',
-                'conceptTag',
-                'fixRule',
-              ],
             },
+            required: ['questions'],
           },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
-        required: ['questions'],
-      },
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-    },
+      }),
   });
 
   const raw = response.text;
@@ -516,14 +534,19 @@ Give:
     }
   }
 
-  const response = await ai.models.generateContent({
-    model: MODEL,
-    contents: [{ role: 'user', parts }],
-    config: {
-      systemInstruction:
-        'Be concise, supportive, and laser-focused on helping CBSE Class 10 students solve unsolved problems or prevent repeat mistakes. Keep under 190 words.',
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-    },
+  const { result: response } = await runWithModelResilience({
+    models: [MODEL, FALLBACK_MODEL],
+    retriesPerModel: 2,
+    runModel: (activeModel) =>
+      ai.models.generateContent({
+        model: activeModel,
+        contents: [{ role: 'user', parts }],
+        config: {
+          systemInstruction:
+            'Be concise, supportive, and laser-focused on helping CBSE Class 10 students solve unsolved problems or prevent repeat mistakes. Keep under 190 words.',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      }),
   });
 
   const text = response.text?.trim();
@@ -545,22 +568,27 @@ export async function askAstraVoiceAudio(params: {
 }): Promise<{ transcript: string; reply: string; planUpdated: boolean; actionSummary?: string }> {
   const ai = getAiClient();
 
-  // Step 1: Dedicated Gemini speech transcription model for high-accuracy voice capture
-  const transcribeResponse = await ai.models.generateContent({
-    model: TRANSCRIBE_MODEL,
-    contents: {
-      parts: [
-        {
-          inlineData: {
-            mimeType: params.mimeType,
-            data: normalizeBase64Payload(params.audioBase64),
-          },
+  // Step 1: Dedicated Gemini speech transcription model with automatic fallback if high-demand occurs
+  const { result: transcribeResponse } = await runWithModelResilience({
+    models: [TRANSCRIBE_MODEL, MODEL, FALLBACK_MODEL],
+    retriesPerModel: 1,
+    runModel: (activeModel) =>
+      ai.models.generateContent({
+        model: activeModel,
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: params.mimeType,
+                data: normalizeBase64Payload(params.audioBase64),
+              },
+            },
+            {
+              text: 'Transcribe verbatim what the speaker said in this audio clip (preserve academic/math terms faithfully). Return ONLY the spoken transcript text.',
+            },
+          ],
         },
-        {
-          text: 'Transcribe verbatim what the speaker said in this audio clip (preserve academic/math terms faithfully). Return ONLY the spoken transcript text.',
-        },
-      ],
-    },
+      }),
   });
 
   const transcript = transcribeResponse.text?.trim();
@@ -601,31 +629,36 @@ export async function synthesizeAstraSpeech(params: {
   }
   const voiceName: AstraVoiceName = params.voiceName || 'Zephyr';
 
-  const response = await ai.models.generateContent({
-    model: TTS_MODEL,
-    contents: [
-      {
-        role: 'user',
-        parts: [
+  const { result: response } = await runWithModelResilience({
+    models: [TTS_MODEL, TTS_FALLBACK_MODEL],
+    retriesPerModel: 2,
+    runModel: (activeModel) =>
+      ai.models.generateContent({
+        model: activeModel,
+        contents: [
           {
-            text: cleanText,
-            speechMetadata: {
-              style:
-                params.style ||
-                'Warm, clear, encouraging academic mentor explaining concepts naturally',
-            },
+            role: 'user',
+            parts: [
+              {
+                text: cleanText,
+                speechMetadata: {
+                  style:
+                    params.style ||
+                    'Warm, clear, encouraging academic mentor explaining concepts naturally',
+                },
+              },
+            ],
           },
         ],
-      },
-    ],
-    config: {
-      responseModalities: ['AUDIO'],
-      speechConfig: {
-        voiceConfig: {
-          prebuiltVoiceConfig: { voiceName },
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName },
+            },
+          },
         },
-      },
-    },
+      }),
   });
 
   const audioBase64 = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
@@ -689,9 +722,13 @@ export async function generateStepAssist(params: {
     ? `\nSpecific student doubt: "${params.customQuestion.trim()}"`
     : '';
 
-  const response = await ai.models.generateContent({
-    model: MODEL,
-    contents: `Subject: ${params.subjectName} (CBSE Class 10)
+  const { result: response } = await runWithModelResilience({
+    models: [MODEL, FALLBACK_MODEL],
+    retriesPerModel: 2,
+    runModel: (activeModel) =>
+      ai.models.generateContent({
+        model: activeModel,
+        contents: `Subject: ${params.subjectName} (CBSE Class 10)
 Chapter: ${params.chapterTitle}
 Key Topics: ${params.topics.join(', ')}
 Current Step: ${params.stepId.replace('_', ' ')}
@@ -699,11 +736,12 @@ ${mistakeContext}${userQuery}
 
 Task: ${stepPrompts[params.stepId]}
 Use $...$ for any math expressions. For Bengali, respond in clear Bengali where helpful for literature/grammar terms. Keep it under 190 words with clean bullet points.`,
-    config: {
-      systemInstruction:
-        'You are PREPZO Astra Step Coach. Give concise, high-signal, board-accurate guidance tailored to the exact chapter and learning stage. Never predict board exam marks.',
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-    },
+        config: {
+          systemInstruction:
+            'You are PREPZO Astra Step Coach. Give concise, high-signal, board-accurate guidance tailored to the exact chapter and learning stage. Never predict board exam marks.',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      }),
   });
 
   const text = response.text?.trim();

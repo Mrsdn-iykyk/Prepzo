@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
 import { PrepzoStore } from './src/db/store';
+import { formatGeminiHttpError } from './src/engine/geminiResilience';
 import { isValidImageDataUrl } from './src/engine/voice';
 import type { PlanActionExecutor } from './src/ai/gemini';
 
@@ -1052,9 +1053,8 @@ async function createApp() {
       });
       res.json(result);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'AI service unavailable.';
-      const status = msg.includes('GEMINI_API_KEY') ? 503 : 502;
-      res.status(status).json({ error: msg });
+      const { httpStatus, clientMessage } = formatGeminiHttpError(err);
+      res.status(httpStatus).json({ error: clientMessage });
     }
   });
 
@@ -1090,9 +1090,8 @@ async function createApp() {
       });
       res.json(result);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Voice AI service unavailable.';
-      const status = msg.includes('GEMINI_API_KEY') ? 503 : 502;
-      res.status(status).json({ error: msg });
+      const { httpStatus, clientMessage } = formatGeminiHttpError(err);
+      res.status(httpStatus).json({ error: clientMessage });
     }
   });
 
@@ -1113,9 +1112,8 @@ async function createApp() {
       const result = await synthesizeAstraSpeech(parsed.data);
       res.json(result);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Voice synthesis unavailable.';
-      const status = msg.includes('GEMINI_API_KEY') ? 503 : 502;
-      res.status(status).json({ error: msg });
+      const { httpStatus, clientMessage } = formatGeminiHttpError(err);
+      res.status(httpStatus).json({ error: clientMessage });
     }
   });
 
@@ -1145,9 +1143,8 @@ async function createApp() {
       });
       res.json(result);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'AI service unavailable.';
-      const status = msg.includes('GEMINI_API_KEY') ? 503 : 502;
-      res.status(status).json({ error: msg });
+      const { httpStatus, clientMessage } = formatGeminiHttpError(err);
+      res.status(httpStatus).json({ error: clientMessage });
     }
   });
 
@@ -1174,9 +1171,8 @@ async function createApp() {
       });
       res.json(result);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Voice AI service unavailable.';
-      const status = msg.includes('GEMINI_API_KEY') ? 503 : 502;
-      res.status(status).json({ error: msg });
+      const { httpStatus, clientMessage } = formatGeminiHttpError(err);
+      res.status(httpStatus).json({ error: clientMessage });
     }
   });
 
@@ -1195,9 +1191,8 @@ async function createApp() {
       const result = await synthesizeAstraSpeech(parsed.data);
       res.json(result);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Voice synthesis unavailable.';
-      const status = msg.includes('GEMINI_API_KEY') ? 503 : 502;
-      res.status(status).json({ error: msg });
+      const { httpStatus, clientMessage } = formatGeminiHttpError(err);
+      res.status(httpStatus).json({ error: clientMessage });
     }
   });
 
@@ -1236,9 +1231,8 @@ async function createApp() {
         ...quiz,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not generate AI quiz.';
-      const status = msg.includes('GEMINI_API_KEY') ? 503 : 502;
-      res.status(status).json({ error: msg });
+      const { httpStatus, clientMessage } = formatGeminiHttpError(err);
+      res.status(httpStatus).json({ error: clientMessage });
     }
   });
 
@@ -1293,9 +1287,8 @@ async function createApp() {
       });
       res.json(result);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'AI coaching unavailable.';
-      const status = msg.includes('GEMINI_API_KEY') ? 503 : 502;
-      res.status(status).json({ error: msg });
+      const { httpStatus, clientMessage } = formatGeminiHttpError(err);
+      res.status(httpStatus).json({ error: clientMessage });
     }
   });
 
@@ -1341,9 +1334,8 @@ async function createApp() {
       });
       res.json(result);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'AI step guidance unavailable.';
-      const status = msg.includes('GEMINI_API_KEY') ? 503 : 502;
-      res.status(status).json({ error: msg });
+      const { httpStatus, clientMessage } = formatGeminiHttpError(err);
+      res.status(httpStatus).json({ error: clientMessage });
     }
   });
 
