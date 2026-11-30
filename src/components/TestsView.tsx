@@ -71,7 +71,7 @@ export function TestsView({ bundle, onRefresh }: TestsViewProps) {
         </p>
       </div>
 
-      <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+      <div className="glass-card rounded-2xl p-3.5 flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
         <Info className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
         <span>
           Track timed 3.0h CBSE sample papers and pre-boards here, or run quick AI chapter tests
@@ -94,7 +94,7 @@ export function TestsView({ bundle, onRefresh }: TestsViewProps) {
         {/* Log Paper Score Form */}
         <form
           onSubmit={handleSubmit}
-          className="lg:col-span-5 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3.5"
+          className="lg:col-span-5 glass-card rounded-2xl p-5 space-y-3.5"
         >
           <div className="flex items-center gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
             <Plus className="w-4 h-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
@@ -217,7 +217,7 @@ export function TestsView({ bundle, onRefresh }: TestsViewProps) {
 
         {/* Logged Papers & Subject Readiness */}
         <div className="lg:col-span-7 space-y-6">
-          <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+          <section className="glass-card rounded-2xl p-5 space-y-3">
             <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
               Logged full papers ({bundle.paperScores.length})
             </h2>
@@ -262,7 +262,7 @@ export function TestsView({ bundle, onRefresh }: TestsViewProps) {
             )}
           </section>
 
-          <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+          <section className="glass-card rounded-2xl p-5 space-y-3">
             <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
               How papers feed subject Readiness
             </h2>

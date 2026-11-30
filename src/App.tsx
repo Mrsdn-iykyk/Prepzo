@@ -23,16 +23,26 @@ import {
 } from 'lucide-react';
 import {
   apiRequest,
+  clearAllLocalAppStorage,
   flushOfflineQueue,
   getOfflineQueue,
+  getStoredPreference,
   getStoredToken,
+  setStoredPreference,
   setStoredToken,
 } from './lib/api';
 import { useTheme } from './lib/theme';
 import { selectNextUpcomingExam } from './engine/examCountdown';
 import type { DashboardBundle, PrimaryTab, ProfileModalTab } from './types/app';
 import {
+  auth,
+  formatFirebaseClientError,
+  isFirebaseApiKeyError,
+  subscribeFirebaseConfigIssue,
+} from './firebase/config';
+import {
   backupBundleToFirestore,
+  buildCloudSnapshotFromBundle,
   restoreBackupFromFirestore,
   signInWithGooglePopup,
   signOutFirebase,
@@ -69,12 +79,32 @@ export default function App() {
   const [authed, setAuthed] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<PrimaryTab>('today');
-  const [selectedChapterId, setSelectedChapterId] = useState<string | null>(null);
+  const [activeTab, setActiveTabState] = useState<PrimaryTab>(() => {
+    const saved = getStoredPreference('active_tab', 'today');
+    return ['today', 'syllabus', 'practice', 'tests', 'compete', 'progress'].includes(saved)
+      ? (saved as PrimaryTab)
+      : 'today';
+  });
+  const [selectedChapterId, setSelectedChapterIdState] = useState<string | null>(() => {
+    const saved = getStoredPreference('selected_chapter', '');
+    return saved || null;
+  });
+
+  const setActiveTab = useCallback((tab: PrimaryTab) => {
+    setActiveTabState(tab);
+    setStoredPreference('active_tab', tab);
+  }, []);
+
+  const setSelectedChapterId = useCallback((chapterId: string | null) => {
+    setSelectedChapterIdState(chapterId);
+    setStoredPreference('selected_chapter', chapterId);
+  }, []);
+
   const [profileModal, setProfileModal] = useState<ProfileModalTab>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
   // Global Astra AI Drawer state
+  const [guestAiOpen, setGuestAiOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [aiMode, setAiMode] = useState<'chat' | 'quiz'>('chat');
   const [aiChapterId, setAiChapterId] = useState<string | null>(null);
@@ -108,7 +138,11 @@ export default function App() {
   const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [firebaseConfigIssue, setFirebaseConfigIssue] = useState<string | null>(null);
   const lastSyncedSigRef = useRef<string>('');
+
+  const firebaseAuthReadyRef = useRef<boolean>(false);
+  const autoRecoveredUidRef = useRef<string | null>(null);
 
   const loadBundle = useCallback(async (checkSessionFirst = false) => {
     setLoadError(null);
@@ -116,9 +150,50 @@ export default function App() {
       if (checkSessionFirst) {
         const session = await apiRequest<{ authenticated: boolean }>('/api/auth/session');
         if (!session.authenticated) {
-          setAuthed(false);
-          setBundle(null);
-          return;
+          // If the user has an active persisted Firebase session (e.g. after server restart), silently re-link & restore
+          let fbUser = auth.currentUser;
+          if (!fbUser && !firebaseAuthReadyRef.current) {
+            fbUser = await new Promise<FirebaseUser | null>((resolve) => {
+              const timer = window.setTimeout(() => resolve(auth.currentUser), 1000);
+              const unsub = subscribeFirebaseAuth((u) => {
+                firebaseAuthReadyRef.current = true;
+                window.clearTimeout(timer);
+                unsub();
+                resolve(u);
+              });
+            });
+          }
+          if (fbUser && fbUser.emailVerified) {
+            try {
+              const idToken = await fbUser.getIdToken();
+              const authRes = await apiRequest<{ token: string; isNewUser: boolean }>('/api/auth/firebase', {
+                method: 'POST',
+                body: { idToken, nickname: fbUser.displayName || undefined },
+              });
+              setStoredToken(authRes.token);
+              if (authRes.isNewUser) {
+                const cloudBackup = await restoreBackupFromFirestore(fbUser.uid).catch(() => null);
+                if (cloudBackup) {
+                  await apiRequest('/api/cloud/restore', {
+                    method: 'POST',
+                    body: cloudBackup,
+                  }).catch(() => {});
+                }
+              }
+            } catch (err) {
+              if (isFirebaseApiKeyError(err)) {
+                setSyncError(formatFirebaseClientError(err));
+                void signOutFirebase().catch(() => {});
+              }
+              setAuthed(false);
+              setBundle(null);
+              return;
+            }
+          } else {
+            setAuthed(false);
+            setBundle(null);
+            return;
+          }
         }
       }
       const data = await apiRequest<DashboardBundle>('/api/me');
@@ -180,39 +255,96 @@ export default function App() {
 
   useEffect(() => {
     const unsub = subscribeFirebaseAuth((user) => {
+      firebaseAuthReadyRef.current = true;
       setFirebaseUser(user);
     });
     return () => unsub();
   }, []);
 
-  // Debounced auto-sync to Google Cloud Firestore whenever a Firebase-verified user's bundle updates
+  useEffect(() => subscribeFirebaseConfigIssue(setFirebaseConfigIssue), []);
+
+  // Auto-restore from Firestore once if local account is brand-new / empty after refresh
   useEffect(() => {
-    if (!authed || !bundle || !firebaseUser?.emailVerified || !firebaseUser.email) return;
-    const sig = JSON.stringify({
-      xp: bundle.gamification.totalXp,
-      streak: bundle.gamification.streakDays,
-      subs: bundle.selectedSubjectIds,
-      ch: bundle.chapters.filter((c) => c.state !== 'not_started').length,
-      goals: bundle.studyGoals.length,
-      mistakes: bundle.mistakes.length,
-      papers: bundle.paperScores.length,
-      tasks: bundle.tasks.filter((t) => t.status === 'done' || t.status === 'partly_done').length,
-    });
+    if (!authed || !bundle || !firebaseUser?.emailVerified || firebaseConfigIssue) return;
+    if (autoRecoveredUidRef.current === firebaseUser.uid) return;
+    const isLocallyEmpty =
+      !bundle.profile.onboardingCompleted &&
+      bundle.gamification.totalXp === 0 &&
+      bundle.mistakes.length === 0 &&
+      bundle.paperScores.length === 0 &&
+      bundle.studyGoals.length === 0;
+    if (!isLocallyEmpty) {
+      autoRecoveredUidRef.current = firebaseUser.uid;
+      return;
+    }
+    autoRecoveredUidRef.current = firebaseUser.uid;
+    restoreBackupFromFirestore(firebaseUser.uid)
+      .then(async (snap) => {
+        if (snap && (snap.profile.onboardingCompleted || snap.profile.totalXp > 0 || snap.chapterProgress.length > 0)) {
+          await apiRequest('/api/cloud/restore', { method: 'POST', body: snap });
+          await loadBundle(false);
+          setLastCloudSyncAt(new Date().toISOString());
+        }
+      })
+      .catch((err) => {
+        if (isFirebaseApiKeyError(err)) {
+          setSyncError(formatFirebaseClientError(err));
+          void signOutFirebase().catch(() => {});
+        }
+      });
+  }, [authed, bundle, firebaseUser, firebaseConfigIssue, loadBundle]);
+
+  // Debounced auto-sync + pagehide/visibility flush to Google Cloud Firestore across ALL study mutations
+  useEffect(() => {
+    if (!authed || !bundle || !firebaseUser?.emailVerified || !firebaseUser.email || firebaseConfigIssue) return;
+    const snapshot = buildCloudSnapshotFromBundle(bundle);
+    const sig = JSON.stringify(snapshot);
     if (sig === lastSyncedSigRef.current) return;
 
-    const timer = window.setTimeout(async () => {
+    let cancelled = false;
+    const performSync = async () => {
+      if (cancelled) return;
       try {
         await backupBundleToFirestore(firebaseUser.uid, firebaseUser.email!, bundle);
-        lastSyncedSigRef.current = sig;
-        setLastCloudSyncAt(new Date().toISOString());
-        setSyncError(null);
+        if (!cancelled) {
+          lastSyncedSigRef.current = sig;
+          setLastCloudSyncAt(new Date().toISOString());
+          setSyncError(null);
+        }
       } catch (err) {
-        setSyncError(err instanceof Error ? err.message : 'Cloud backup deferred.');
+        if (!cancelled) {
+          setSyncError(formatFirebaseClientError(err));
+          if (isFirebaseApiKeyError(err)) {
+            void signOutFirebase().catch(() => {});
+          }
+        }
       }
-    }, 1200);
+    };
 
-    return () => window.clearTimeout(timer);
-  }, [authed, bundle, firebaseUser]);
+    const timer = window.setTimeout(() => {
+      void performSync();
+    }, 450);
+
+    const flushOnHide = () => {
+      if (document.visibilityState === 'hidden' && sig !== lastSyncedSigRef.current) {
+        void performSync();
+      }
+    };
+    const flushOnPageHide = () => {
+      if (sig !== lastSyncedSigRef.current) {
+        void performSync();
+      }
+    };
+    document.addEventListener('visibilitychange', flushOnHide);
+    window.addEventListener('pagehide', flushOnPageHide);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', flushOnHide);
+      window.removeEventListener('pagehide', flushOnPageHide);
+    };
+  }, [authed, bundle, firebaseUser, firebaseConfigIssue]);
 
   async function handleConnectGoogle() {
     setSyncBusy(true);
@@ -221,10 +353,11 @@ export default function App() {
       const { user } = await signInWithGooglePopup();
       if (bundle && user.email) {
         await backupBundleToFirestore(user.uid, user.email, bundle);
+        lastSyncedSigRef.current = JSON.stringify(buildCloudSnapshotFromBundle(bundle));
         setLastCloudSyncAt(new Date().toISOString());
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not link Google account.';
+      const msg = formatFirebaseClientError(err);
       if (!msg.includes('popup-closed-by-user')) {
         setSyncError(msg);
       }
@@ -239,9 +372,10 @@ export default function App() {
     setSyncError(null);
     try {
       await backupBundleToFirestore(firebaseUser.uid, firebaseUser.email, bundle);
+      lastSyncedSigRef.current = JSON.stringify(buildCloudSnapshotFromBundle(bundle));
       setLastCloudSyncAt(new Date().toISOString());
     } catch (err) {
-      setSyncError(err instanceof Error ? err.message : 'Cloud backup failed.');
+      setSyncError(formatFirebaseClientError(err));
     } finally {
       setSyncBusy(false);
     }
@@ -261,7 +395,7 @@ export default function App() {
       await loadBundle(false);
       setLastCloudSyncAt(new Date().toISOString());
     } catch (err) {
-      setSyncError(err instanceof Error ? err.message : 'Cloud restore failed.');
+      setSyncError(formatFirebaseClientError(err));
     } finally {
       setSyncBusy(false);
     }
@@ -270,7 +404,10 @@ export default function App() {
   async function handleLogout() {
     await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
     await signOutFirebase().catch(() => {});
-    setStoredToken('');
+    clearAllLocalAppStorage();
+    lastSyncedSigRef.current = '';
+    autoRecoveredUidRef.current = null;
+    setLastCloudSyncAt(null);
     setAuthed(false);
     setBundle(null);
     setProfileMenuOpen(false);
@@ -297,12 +434,12 @@ export default function App() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#F4F6FB] dark:bg-[#090D16] p-6 max-w-5xl mx-auto space-y-4">
-        <div className="h-10 w-40 bg-slate-200 dark:bg-slate-800 rounded-xl animate-pulse" />
-        <div className="h-28 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl animate-pulse" />
+      <div className="min-h-screen ambient-canvas astra-grid-bg p-6 max-w-5xl mx-auto space-y-4">
+        <div className="h-10 w-40 bg-slate-200/70 dark:bg-slate-800/70 rounded-xl animate-pulse" />
+        <div className="h-28 glass-card rounded-2xl animate-pulse" />
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-7 h-72 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl animate-pulse" />
-          <div className="lg:col-span-5 h-72 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl animate-pulse" />
+          <div className="lg:col-span-7 h-72 glass-card rounded-2xl animate-pulse" />
+          <div className="lg:col-span-5 h-72 glass-card rounded-2xl animate-pulse" />
         </div>
       </div>
     );
@@ -310,8 +447,8 @@ export default function App() {
 
   if (!authed && loadError) {
     return (
-      <div className="min-h-screen bg-[#F4F6FB] dark:bg-[#090D16] flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 text-center">
+      <div className="min-h-screen ambient-canvas astra-grid-bg flex items-center justify-center p-6">
+        <div className="max-w-md w-full glass-card rounded-2xl p-6 space-y-4 text-center">
           <h1 className="font-display text-lg font-bold text-slate-900 dark:text-white">
             Connection issue
           </h1>
@@ -322,7 +459,7 @@ export default function App() {
               setLoading(true);
               loadBundle();
             }}
-            className="min-h-[44px] px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold"
+            className="min-h-[44px] px-5 py-2 rounded-xl btn-vibrant text-sm font-semibold"
           >
             Retry
           </button>
@@ -333,14 +470,23 @@ export default function App() {
 
   if (!authed || !bundle) {
     return (
-      <LandingAndAuth
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        onAuthenticated={() => {
-          setLoading(true);
-          loadBundle();
-        }}
-      />
+      <>
+        <LandingAndAuth
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          onOpenGuestAi={() => setGuestAiOpen(true)}
+          onAuthenticated={() => {
+            setGuestAiOpen(false);
+            setLoading(true);
+            loadBundle();
+          }}
+        />
+        <AstraAiDrawer
+          open={guestAiOpen}
+          onClose={() => setGuestAiOpen(false)}
+          isGuest
+        />
+      </>
     );
   }
 
@@ -359,22 +505,22 @@ export default function App() {
   const nextExamSummary = selectNextUpcomingExam(bundle.exams);
 
   return (
-    <div className="min-h-screen bg-[#F4F6FB] dark:bg-[#090D16] text-slate-900 dark:text-slate-100 flex flex-col md:flex-row">
+    <div className="min-h-screen ambient-canvas astra-grid-bg text-slate-900 dark:text-slate-100 flex flex-col md:flex-row">
       {/* Desktop Sidebar & Tablet Narrow Rail */}
-      <aside className="hidden md:flex md:flex-col md:w-20 lg:w-64 shrink-0 bg-white dark:bg-[#0D1322] border-r border-slate-200 dark:border-slate-800 sticky top-0 h-screen justify-between">
+      <aside className="hidden md:flex md:flex-col md:w-20 lg:w-64 shrink-0 glass-sidebar border-r sticky top-0 h-screen justify-between">
         <div className="p-3 lg:p-5 space-y-5">
           <div className="px-2 flex items-center justify-between gap-2">
-            <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white hidden lg:inline">
+            <span className="font-display text-lg font-extrabold tracking-tight gradient-text hidden lg:inline">
               PREPZO
             </span>
-            <span className="font-display text-base font-bold text-indigo-600 dark:text-indigo-400 lg:hidden block text-center w-full">
+            <span className="font-display text-base font-extrabold gradient-text lg:hidden block text-center w-full">
               PZ
             </span>
             <button
               type="button"
               onClick={toggleTheme}
               aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              className="hidden lg:flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="hidden lg:flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl border border-slate-200/80 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:bg-slate-100/70 dark:hover:bg-slate-800/70"
             >
               {theme === 'dark' ? (
                 <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" />
@@ -388,10 +534,10 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleOpenAi({ mode: 'chat' })}
-              className="w-full min-h-[44px] px-3 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white flex items-center justify-center lg:justify-start gap-2.5 text-sm font-semibold transition-colors shadow-xs"
+              className="w-full min-h-[44px] px-3 py-2.5 rounded-xl btn-vibrant flex items-center justify-center lg:justify-start gap-2.5 text-sm font-semibold"
             >
               <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span className="hidden lg:inline">Ask PREPZO AI</span>
+              <span className="hidden lg:inline">Ask AI Guru</span>
             </button>
 
             <button
@@ -532,8 +678,8 @@ export default function App() {
       </aside>
 
       {/* Mobile Compact Header */}
-      <header className="md:hidden sticky top-0 z-30 h-[54px] bg-white dark:bg-[#0D1322] border-b border-slate-200 dark:border-slate-800 px-3 flex items-center justify-between gap-2">
-        <span className="font-display text-base font-bold text-slate-900 dark:text-white">
+      <header className="md:hidden sticky top-0 z-30 h-[54px] glass-sidebar border-b px-3 flex items-center justify-between gap-2">
+        <span className="font-display text-base font-extrabold gradient-text">
           PREPZO
         </span>
         <div className="flex items-center gap-1.5 min-w-0">
@@ -544,7 +690,7 @@ export default function App() {
             type="button"
             onClick={() => handleStartFocus()}
             aria-label="Open Master Focus"
-            className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+            className="min-h-[38px] px-2.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 text-slate-800 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1 shrink-0"
           >
             <Lock className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
             <span>Focus</span>
@@ -552,17 +698,17 @@ export default function App() {
           <button
             type="button"
             onClick={() => handleOpenAi({ mode: 'chat' })}
-            aria-label="Open PREPZO AI"
-            className="min-h-[38px] px-2.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+            aria-label="Open AI Guru"
+            className="min-h-[38px] px-2.5 rounded-xl btn-vibrant text-xs font-semibold inline-flex items-center gap-1 shrink-0"
           >
             <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>AI</span>
+            <span>AI Guru</span>
           </button>
           <button
             type="button"
             onClick={toggleTheme}
             aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 shrink-0"
+            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-slate-200/80 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 shrink-0"
           >
             {theme === 'dark' ? (
               <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" />
@@ -582,7 +728,7 @@ export default function App() {
               <span className="hidden sm:inline max-w-[76px] truncate">{bundle.profile.nickname}</span>
             </button>
             {profileMenuOpen && (
-              <div className="absolute right-0 mt-1 w-52 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-1.5 z-50">
+              <div className="absolute right-0 mt-1 w-52 glass-card rounded-xl shadow-xl p-1.5 z-50">
                 <button
                   type="button"
                   onClick={() => {
@@ -749,7 +895,7 @@ export default function App() {
       {/* Mobile Bottom Navigation Bar (6 items, 62px height) */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-[62px] bg-white dark:bg-[#0D1322] border-t border-slate-200 dark:border-slate-800 grid grid-cols-6 items-center"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-[62px] glass-sidebar border-t grid grid-cols-6 items-center"
       >
         {NAV_ITEMS.map(({ id, label, Icon }) => {
           const active = activeTab === id;
@@ -780,6 +926,11 @@ export default function App() {
         onClose={() => setProfileModal(null)}
         onRefresh={loadBundle}
         onAccountDeleted={() => {
+          lastSyncedSigRef.current = '';
+          autoRecoveredUidRef.current = null;
+          setLastCloudSyncAt(null);
+          setActiveTabState('today');
+          setSelectedChapterIdState(null);
           setAuthed(false);
           setBundle(null);
           setProfileModal(null);
@@ -787,7 +938,7 @@ export default function App() {
         firebaseEmail={firebaseUser?.email ?? null}
         lastCloudSyncAt={lastCloudSyncAt}
         syncBusy={syncBusy}
-        syncError={syncError}
+        syncError={syncError || firebaseConfigIssue}
         onConnectGoogle={handleConnectGoogle}
         onManualBackup={handleManualBackup}
         onManualRestore={handleManualRestore}

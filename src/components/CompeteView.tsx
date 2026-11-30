@@ -335,7 +335,7 @@ export function CompeteView({
       )}
 
       {/* Top 3 PREPZO Season Prizes & Your XP / Streak Standing */}
-      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+      <section className="glass-card rounded-2xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
             <span className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
@@ -406,7 +406,7 @@ export function CompeteView({
 
       {/* Study Goals Section */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <section className="lg:col-span-7 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+        <section className="lg:col-span-7 glass-card rounded-2xl p-5 space-y-4">
           <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-2">
               <Target className="w-5 h-5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
@@ -516,7 +516,7 @@ export function CompeteView({
         {/* Create Goal Form */}
         <form
           onSubmit={handleCreateGoal}
-          className="lg:col-span-5 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3.5"
+          className="lg:col-span-5 glass-card rounded-2xl p-5 space-y-3.5"
         >
           <div className="flex items-center gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
             <Plus className="w-4 h-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
@@ -641,7 +641,7 @@ export function CompeteView({
       {/* Leaderboard & Live Peer Activity */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Leaderboard */}
-        <section className="lg:col-span-7 min-w-0 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+        <section className="lg:col-span-7 min-w-0 glass-card rounded-2xl p-5 space-y-4">
           <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-2">
               <Trophy className="w-5 h-5 text-amber-500" aria-hidden="true" />
@@ -725,7 +725,7 @@ export function CompeteView({
         </section>
 
         {/* Live Peer Activity Feed */}
-        <section className="lg:col-span-5 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+        <section className="lg:col-span-5 glass-card rounded-2xl p-5 space-y-4">
           <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-2">
               <Activity className="w-5 h-5 text-violet-600 dark:text-violet-400" aria-hidden="true" />
@@ -822,7 +822,7 @@ export function CompeteView({
             </div>
           </div>
 
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800">
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl glass-card">
             {(
               [
                 { id: 'all', label: 'All' },
@@ -850,7 +850,7 @@ export function CompeteView({
           {/* Doubt Composer */}
           <form
             onSubmit={handleCreatePeerQuestion}
-            className="lg:col-span-5 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3.5"
+            className="lg:col-span-5 glass-card rounded-2xl p-5 space-y-3.5"
           >
             <div className="flex items-center gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
               <Plus className="w-4 h-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
@@ -979,14 +979,14 @@ export function CompeteView({
           {/* Community Question Threads */}
           <div className="lg:col-span-7 space-y-4">
             {filteredQuestions.length === 0 ? (
-              <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-center text-sm text-slate-500 dark:text-slate-400">
+              <div className="glass-card rounded-2xl p-6 text-center text-sm text-slate-500 dark:text-slate-400">
                 No doubts match this filter right now. Post a question or switch tabs above.
               </div>
             ) : (
               filteredQuestions.map((q) => (
                 <article
                   key={q.id}
-                  className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3.5"
+                  className="glass-card rounded-2xl p-5 space-y-3.5"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">

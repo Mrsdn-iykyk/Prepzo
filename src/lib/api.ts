@@ -18,6 +18,45 @@ export function setStoredToken(token: string): void {
   }
 }
 
+export function getStoredPreference(key: string, fallback = ''): string {
+  try {
+    return localStorage.getItem(`prepzo_${key}`) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function setStoredPreference(key: string, value: string | null): void {
+  try {
+    if (value === null) localStorage.removeItem(`prepzo_${key}`);
+    else localStorage.setItem(`prepzo_${key}`, value);
+  } catch {
+    // ignore
+  }
+}
+
+export function clearAllLocalAppStorage(): void {
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('prepzo_')) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    sessionStorage.clear();
+  } catch {
+    // ignore
+  }
+}
+
 export interface QueuedMutation {
   id: string;
   url: string;

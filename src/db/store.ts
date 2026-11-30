@@ -952,6 +952,18 @@ export class PrepzoStore {
         status: string;
         loggedAt: string;
       }>;
+      completedFinalPrepKeys?: string[];
+      pinnedTasks?: Array<{
+        date: string;
+        subjectId: string;
+        chapterId?: string | null;
+        title: string;
+        category: string;
+        plannedMinutes: number;
+        actualMinutes?: number;
+        status: string;
+        isPinned?: boolean;
+      }>;
     }
   ) {
     const nowIso = new Date().toISOString();
@@ -1158,6 +1170,65 @@ export class PrepzoStore {
               m.isUnsolved ? 1 : 0,
               m.status === 'closed' ? 'closed' : 'open',
               m.loggedAt || nowIso
+            );
+        }
+      }
+
+      if (snapshot.completedFinalPrepKeys && snapshot.completedFinalPrepKeys.length > 0) {
+        const keySet = new Set(snapshot.completedFinalPrepKeys);
+        const rows = this.db
+          .prepare('SELECT id, subject_id, item_key FROM final_prep_checklist WHERE user_id = ?')
+          .all(userId) as Array<{ id: string; subject_id: string; item_key: string }>;
+        for (const row of rows) {
+          const completed = keySet.has(`${row.subject_id}::${row.item_key}`) ? 1 : 0;
+          this.db
+            .prepare('UPDATE final_prep_checklist SET completed = ? WHERE id = ?')
+            .run(completed, row.id);
+        }
+      }
+
+      if (snapshot.pinnedTasks && snapshot.pinnedTasks.length > 0) {
+        this.db
+          .prepare("DELETE FROM study_tasks WHERE user_id = ? AND (is_pinned = 1 OR status IN ('done', 'partly_done'))")
+          .run(userId);
+        for (const t of snapshot.pinnedTasks) {
+          const subj = this.db.prepare('SELECT name FROM subjects WHERE id = ?').get(t.subjectId) as
+            | { name: string }
+            | undefined;
+          if (!subj) continue;
+          const ch = t.chapterId
+            ? (this.db.prepare('SELECT title FROM chapters WHERE id = ?').get(t.chapterId) as
+                | { title: string }
+                | undefined)
+            : undefined;
+          const safeStatus = ['planned', 'in_progress', 'done', 'partly_done', 'skipped', 'moved'].includes(t.status)
+            ? t.status
+            : 'planned';
+          this.db
+            .prepare(
+              `INSERT INTO study_tasks
+                (id, user_id, plan_date, subject_id, subject_name, chapter_id, chapter_title, title, category,
+                 priority_class, planned_minutes, actual_minutes, priority_score, status, difficulty, is_pinned,
+                 is_fixed, move_count, needs_student_choice, reason_code, reason_text, notes, completed_at, engine_version, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'core', ?, ?, 80, ?, 'medium', ?, 0, 0, 0, 'CLOUD_RESTORE', 'Restored from Google Cloud backup.', '', ?, ?, ?)`
+            )
+            .run(
+              crypto.randomUUID(),
+              userId,
+              t.date || today,
+              t.subjectId,
+              subj.name,
+              ch && t.chapterId ? t.chapterId : null,
+              ch ? ch.title : 'General Study',
+              t.title.slice(0, 160),
+              t.category || 'practice',
+              Math.max(10, Math.min(180, Math.round(t.plannedMinutes || 30))),
+              Math.max(0, Math.round(t.actualMinutes || 0)),
+              safeStatus,
+              t.isPinned ? 1 : 0,
+              safeStatus === 'done' || safeStatus === 'partly_done' ? nowIso : null,
+              ENGINE_VERSION,
+              nowIso
             );
         }
       }

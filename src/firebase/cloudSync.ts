@@ -1,11 +1,14 @@
 import {
+  deleteUser,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   signInWithPopup,
   signOut,
   type Unsubscribe,
   type User,
 } from 'firebase/auth';
 import {
+  deleteDoc,
   doc,
   getDoc,
   serverTimestamp,
@@ -13,7 +16,14 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import type { DashboardBundle } from '../types/app';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from './config';
+import {
+  auth,
+  db,
+  formatFirebaseClientError,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+} from './config';
 
 export interface CloudBackupSnapshot {
   selectedSubjectIds: string[];
@@ -51,6 +61,7 @@ export interface CloudBackupSnapshot {
     studyMode: string | null;
     lectureOrNcertDone: boolean;
     samplePaperDone: boolean;
+    isCompleted: boolean;
     lastConceptCheckScore: number | null;
     lastRecallScore: number | null;
     lastTestScore: number | null;
@@ -65,6 +76,7 @@ export interface CloudBackupSnapshot {
     targetHours: number;
     completedHours: number;
     dueDate: string;
+    priority: string;
     status: string;
   }>;
   paperScores: Array<{
@@ -88,15 +100,31 @@ export interface CloudBackupSnapshot {
     status: string;
     loggedAt: string;
   }>;
+  completedFinalPrepKeys: string[];
+  pinnedTasks: Array<{
+    date: string;
+    subjectId: string;
+    chapterId: string | null;
+    title: string;
+    category: string;
+    plannedMinutes: number;
+    actualMinutes: number;
+    status: string;
+    isPinned: boolean;
+  }>;
 }
 
 export async function signInWithGooglePopup(): Promise<{
   user: User;
   idToken: string;
 }> {
-  const credential = await signInWithPopup(auth, googleProvider);
-  const idToken = await credential.user.getIdToken(true);
-  return { user: credential.user, idToken };
+  try {
+    const credential = await signInWithPopup(auth, googleProvider);
+    const idToken = await credential.user.getIdToken(true);
+    return { user: credential.user, idToken };
+  } catch (error) {
+    throw new Error(formatFirebaseClientError(error));
+  }
 }
 
 export async function signOutFirebase(): Promise<void> {
@@ -112,7 +140,7 @@ export function buildCloudSnapshotFromBundle(bundle: DashboardBundle): CloudBack
     selectedSubjectIds: bundle.selectedSubjectIds.slice(0, 16),
     profile: {
       nickname: (bundle.profile.nickname || 'Student').slice(0, 60),
-      mathVariant: bundle.profile.mathVariant === 'basic' ? 'basic' : 'standard',
+      mathVariant: bundle.profile.mathVariant.toLowerCase() === 'basic' ? 'basic' : 'standard',
       englishCourse: (bundle.profile.englishCourse || 'language_literature').slice(0, 40),
       bengaliCourse: (bundle.profile.bengaliCourse || 'bengali_b').slice(0, 40),
       onboardingCompleted: Boolean(bundle.profile.onboardingCompleted),
@@ -122,7 +150,7 @@ export function buildCloudSnapshotFromBundle(bundle: DashboardBundle): CloudBack
       ...(bundle.gamification.lastStudyDate
         ? { lastStudyDate: bundle.gamification.lastStudyDate.slice(0, 30) }
         : {}),
-      streakFreezes: Math.max(0, Math.round(bundle.gamification.streakFreezes)),
+      streakFreezes: Math.max(0, Math.min(100, Math.round(bundle.gamification.streakFreezes))),
       leaderboardOptIn: Boolean(bundle.profile.leaderboardOptIn),
     },
     exams: bundle.exams.slice(0, 20).map((exam) => ({
@@ -140,6 +168,11 @@ export function buildCloudSnapshotFromBundle(bundle: DashboardBundle): CloudBack
       .filter(
         (c) =>
           c.state !== 'not_started' ||
+          c.isCompleted ||
+          c.lectureOrNcertDone ||
+          c.samplePaperDone ||
+          c.entryPath !== null ||
+          c.studyMode !== null ||
           c.completedTopics.length > 0 ||
           c.totalQuestionsPractised > 0 ||
           c.textbookDone ||
@@ -157,6 +190,7 @@ export function buildCloudSnapshotFromBundle(bundle: DashboardBundle): CloudBack
         studyMode: c.studyMode,
         lectureOrNcertDone: Boolean(c.lectureOrNcertDone),
         samplePaperDone: Boolean(c.samplePaperDone),
+        isCompleted: Boolean(c.isCompleted),
         lastConceptCheckScore: c.lastConceptCheckScore,
         lastRecallScore: c.lastRecallScore,
         lastTestScore: c.lastTestScore,
@@ -171,6 +205,7 @@ export function buildCloudSnapshotFromBundle(bundle: DashboardBundle): CloudBack
       targetHours: g.targetHours,
       completedHours: g.completedHours,
       dueDate: g.dueDate,
+      priority: g.priority === 'high' ? 'high' : 'normal',
       status: g.status,
     })),
     paperScores: bundle.paperScores.slice(0, 100).map((p) => ({
@@ -194,6 +229,24 @@ export function buildCloudSnapshotFromBundle(bundle: DashboardBundle): CloudBack
       status: m.status,
       loggedAt: m.loggedAt,
     })),
+    completedFinalPrepKeys: bundle.finalPrepChecklist
+      .filter((item) => item.completed)
+      .slice(0, 100)
+      .map((item) => `${item.subjectId}::${item.itemKey}`.slice(0, 100)),
+    pinnedTasks: bundle.tasks
+      .filter((t) => t.isPinned || t.status === 'done' || t.status === 'partly_done')
+      .slice(0, 100)
+      .map((t) => ({
+        date: t.date,
+        subjectId: t.subjectId,
+        chapterId: t.chapterId,
+        title: t.title.slice(0, 160),
+        category: t.category,
+        plannedMinutes: t.plannedMinutes,
+        actualMinutes: t.actualMinutes,
+        status: t.status,
+        isPinned: Boolean(t.isPinned),
+      })),
   };
   return snapshot;
 }
@@ -304,8 +357,54 @@ export async function restoreBackupFromFirestore(
       mistakes: Array.isArray(data.mistakes)
         ? (data.mistakes as CloudBackupSnapshot['mistakes'])
         : [],
+      completedFinalPrepKeys: Array.isArray(data.completedFinalPrepKeys)
+        ? (data.completedFinalPrepKeys as string[])
+        : [],
+      pinnedTasks: Array.isArray(data.pinnedTasks)
+        ? (data.pinnedTasks as CloudBackupSnapshot['pinnedTasks'])
+        : [],
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, statePath);
+  }
+}
+
+export async function deleteCloudAccountData(uid: string): Promise<void> {
+  const statePath = `users/${uid}/private/cloudState`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'private', 'cloudState'));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, statePath);
+  }
+
+  const profilePath = `users/${uid}/private/profile`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'private', 'profile'));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, profilePath);
+  }
+}
+
+export async function deleteFirebaseAuthAccount(): Promise<{
+  deleted: boolean;
+  reauthenticated: boolean;
+}> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    return { deleted: false, reauthenticated: false };
+  }
+  const uid = currentUser.uid;
+  try {
+    await deleteUser(currentUser);
+    return { deleted: true, reauthenticated: false };
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code || '';
+    if (code === 'auth/requires-recent-login') {
+      const cred = await reauthenticateWithPopup(currentUser, googleProvider);
+      await deleteCloudAccountData(uid).catch(() => {});
+      await deleteUser(cred.user);
+      return { deleted: true, reauthenticated: true };
+    }
+    throw new Error(formatFirebaseClientError(error));
   }
 }

@@ -24,7 +24,7 @@ import {
 } from '../engine/celebrationHelpers';
 import { buildChapterRoadmap } from '../engine/roadmap';
 import type { ChapterEntryPath, ChapterStudyMode } from '../engine/types';
-import { apiRequest } from '../lib/api';
+import { apiRequest, getStoredPreference, setStoredPreference } from '../lib/api';
 import type { DashboardBundle, StudyGoalDTO, SubjectChapterDTO } from '../types/app';
 import { ChapterStateIndicator } from './StatusBadge';
 import { MathText, RichMathText } from './MathText';
@@ -51,11 +51,32 @@ export function SyllabusView({
   onOpenSubjectsModal,
   onCelebrate,
 }: SyllabusViewProps) {
-  const [viewMode, setViewMode] = useState<'syllabus' | 'mastery'>('syllabus');
-  const [quickStudyMode, setQuickStudyMode] = useState(false);
-  const [activeSubjectId, setActiveSubjectId] = useState<string>(
-    bundle.subjects[0]?.id || 'subj-math'
+  const [viewMode, setViewModeState] = useState<'syllabus' | 'mastery'>(() =>
+    getStoredPreference('syllabus_view_mode', 'syllabus') === 'mastery' ? 'mastery' : 'syllabus'
   );
+  const [quickStudyMode, setQuickStudyModeState] = useState(
+    () => getStoredPreference('quick_study_mode', '') === '1'
+  );
+  const [activeSubjectId, setActiveSubjectIdState] = useState<string>(() => {
+    const saved = getStoredPreference('syllabus_subject_id', '');
+    if (saved && bundle.subjects.some((s) => s.id === saved)) return saved;
+    return bundle.subjects[0]?.id || 'subj-math';
+  });
+  const setViewMode = (next: 'syllabus' | 'mastery') => {
+    setViewModeState(next);
+    setStoredPreference('syllabus_view_mode', next);
+  };
+  const setQuickStudyMode = (updater: boolean | ((prev: boolean) => boolean)) => {
+    setQuickStudyModeState((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      setStoredPreference('quick_study_mode', next ? '1' : '0');
+      return next;
+    });
+  };
+  const setActiveSubjectId = (id: string) => {
+    setActiveSubjectIdState(id);
+    setStoredPreference('syllabus_subject_id', id);
+  };
   const [stateFilter, setStateFilter] = useState<string>('all');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -432,7 +453,7 @@ export function SyllabusView({
             <span>{quickStudyMode ? 'Quick study ON' : 'Quick study'}</span>
           </button>
 
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800">
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl glass-card">
             <button
               type="button"
               onClick={() => setViewMode('syllabus')}
@@ -475,7 +496,7 @@ export function SyllabusView({
       )}
 
       {/* Source & honesty attribution bar */}
-      <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
+      <div className="glass-card rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
         <div className="flex items-center gap-2">
           <Info className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
           <span>
@@ -557,7 +578,7 @@ export function SyllabusView({
 
         {/* Active Subject Syllabus Remaining Progress Bar */}
         {viewMode === 'syllabus' && activeSubjectProgress && (
-          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2">
+          <div className="glass-card rounded-2xl p-4 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-bold text-slate-900 dark:text-white">
                 {activeSubjectProgress.subjectName} Syllabus Tracker
@@ -586,7 +607,7 @@ export function SyllabusView({
       {viewMode === 'syllabus' ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Chapter List */}
-          <section className="lg:col-span-5 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-200 dark:divide-slate-800">
+          <section className="lg:col-span-5 glass-card rounded-2xl divide-y divide-slate-200 dark:divide-slate-800">
             {filteredChapters.length === 0 ? (
               <div className="p-6 text-sm text-slate-500 dark:text-slate-400">
                 No chapters match this filter.
@@ -698,7 +719,7 @@ export function SyllabusView({
           </section>
 
           {/* Chapter Detail & Scientific Mastery Roadmap */}
-          <section className="lg:col-span-7 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-5">
+          <section className="lg:col-span-7 glass-card rounded-2xl p-5 space-y-5">
             {!selectedChapter || !roadmap ? (
               <div className="py-12 text-center space-y-2">
                 <BookOpen className="w-6 h-6 text-indigo-600 dark:text-indigo-400 mx-auto" aria-hidden="true" />
@@ -1264,7 +1285,7 @@ export function SyllabusView({
         </div>
       ) : (
         /* Mastery Centre Matrix */
-        <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 overflow-x-auto">
+        <section className="glass-card rounded-2xl p-5 overflow-x-auto">
           <table className="w-full text-left border-collapse text-sm">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
@@ -1311,7 +1332,7 @@ export function SyllabusView({
       {/* Priority Study Goals inside Syllabus */}
       <section
         data-testid="syllabus-goals-section"
-        className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4"
+        className="glass-card rounded-2xl p-5 space-y-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>

@@ -13,10 +13,16 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { apiRequest, setStoredToken } from '../lib/api';
+import { apiRequest, clearAllLocalAppStorage } from '../lib/api';
 import type { ThemeMode } from '../lib/theme';
 import type { DashboardBundle, ProfileModalTab } from '../types/app';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
+import { auth, formatFirebaseClientError, isFirebaseApiKeyError } from '../firebase/config';
+import {
+  deleteCloudAccountData,
+  deleteFirebaseAuthAccount,
+  signOutFirebase,
+} from '../firebase/cloudSync';
 
 interface ProfileMenuModalsProps {
   bundle: DashboardBundle;
@@ -242,8 +248,30 @@ export function ProfileMenuModals({
     setBusy(true);
     setErr(null);
     try {
+      const fbUser = auth.currentUser;
+      if (fbUser) {
+        try {
+          await deleteCloudAccountData(fbUser.uid);
+        } catch (cloudErr) {
+          if (!isFirebaseApiKeyError(cloudErr)) {
+            throw new Error(formatFirebaseClientError(cloudErr));
+          }
+        }
+      }
+
       await apiRequest('/api/account', { method: 'DELETE' });
-      setStoredToken('');
+
+      if (auth.currentUser) {
+        try {
+          await deleteFirebaseAuthAccount();
+        } catch (authErr) {
+          if (!isFirebaseApiKeyError(authErr)) {
+            await signOutFirebase().catch(() => {});
+          }
+        }
+      }
+
+      clearAllLocalAppStorage();
       onAccountDeleted();
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'Could not delete account.');
@@ -295,7 +323,7 @@ export function ProfileMenuModals({
       aria-label="Account and configuration panel"
       className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
     >
-      <div className="w-full max-w-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5 my-auto max-h-[90vh] overflow-y-auto shadow-2xl">
+      <div className="w-full max-w-2xl glass-card rounded-2xl p-6 space-y-5 my-auto max-h-[90vh] overflow-y-auto shadow-2xl">
         <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
           <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2 capitalize">
             {activeTab === 'exams' && <Calendar className="w-5 h-5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />}
@@ -722,9 +750,9 @@ export function ProfileMenuModals({
             <div className="p-4 rounded-xl border border-rose-500/30 bg-rose-500/5 space-y-3">
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <div className="text-sm font-semibold text-rose-600 dark:text-rose-400">Delete account</div>
+                  <div className="text-sm font-semibold text-rose-600 dark:text-rose-400">Delete account &amp; all data</div>
                   <div className="text-xs text-slate-600 dark:text-slate-300">
-                    Permanently erases your profile, tasks, goals, evidence, mistakes, and paper logs.
+                    Permanently erases your account, profile, tasks, goals, mastery evidence, mistakes, paper logs, Google Cloud Firestore backup, and local device cache.
                   </div>
                 </div>
                 {!showDeleteConfirm && (

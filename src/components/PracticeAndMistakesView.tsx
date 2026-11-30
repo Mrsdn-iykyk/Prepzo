@@ -219,7 +219,7 @@ export function PracticeAndMistakesView({ bundle, onRefresh }: PracticeAndMistak
           </p>
         </div>
 
-        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800">
+        <div className="inline-flex items-center gap-1 p-1 rounded-xl glass-card">
           <button
             type="button"
             onClick={() => setTab('mistakes')}
@@ -280,7 +280,7 @@ export function PracticeAndMistakesView({ bundle, onRefresh }: PracticeAndMistak
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form
             onSubmit={handlePracticeSubmit}
-            className="lg:col-span-7 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-4"
+            className="lg:col-span-7 glass-card rounded-2xl p-5 sm:p-6 space-y-4"
           >
             <div className="pb-3 border-b border-slate-200 dark:border-slate-800">
               <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
@@ -427,7 +427,7 @@ export function PracticeAndMistakesView({ bundle, onRefresh }: PracticeAndMistak
             </button>
           </form>
 
-          <aside className="lg:col-span-5 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+          <aside className="lg:col-span-5 glass-card rounded-2xl p-5 space-y-3">
             <ClipboardCheck className="w-5 h-5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
             <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
               How practice advances chapters
@@ -448,7 +448,7 @@ export function PracticeAndMistakesView({ bundle, onRefresh }: PracticeAndMistak
       ) : (
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left: Mistake Queue */}
-          <div className="lg:col-span-7 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+          <div className="lg:col-span-7 glass-card rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
               <div className="flex items-center gap-2">
                 {(['open', 'closed', 'all'] as const).map((s) => (
@@ -598,7 +598,7 @@ export function PracticeAndMistakesView({ bundle, onRefresh }: PracticeAndMistak
           {/* Right: Log New Mistake */}
           <form
             onSubmit={handleAddMistake}
-            className="lg:col-span-5 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3.5"
+            className="lg:col-span-5 glass-card rounded-2xl p-5 space-y-3.5"
           >
             <div className="flex items-center gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
               <Plus className="w-4 h-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
@@ -794,7 +794,7 @@ export function PracticeAndMistakesView({ bundle, onRefresh }: PracticeAndMistak
           aria-labelledby="reattempt-title"
           className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div className="w-full max-w-md bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-2xl">
+          <div className="w-full max-w-md glass-card rounded-2xl p-6 space-y-4 shadow-2xl">
             <h2 id="reattempt-title" className="font-display text-lg font-bold text-slate-900 dark:text-white">
               Reattempt mistake
             </h2>

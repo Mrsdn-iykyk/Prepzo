@@ -27,6 +27,7 @@ interface LandingAndAuthProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   onAuthenticated: () => void;
+  onOpenGuestAi?: () => void;
   initialMode?: AuthMode;
 }
 
@@ -34,6 +35,7 @@ export function LandingAndAuth({
   theme,
   onToggleTheme,
   onAuthenticated,
+  onOpenGuestAi,
   initialMode = 'landing',
 }: LandingAndAuthProps) {
   const [mode, setMode] = useState<AuthMode>(initialMode);
@@ -217,8 +219,8 @@ export function LandingAndAuth({
 
   if (mode === 'login' || mode === 'register' || mode === 'reset') {
     return (
-      <div className="min-h-screen bg-[#F4F6FB] dark:bg-[#090D16] text-slate-900 dark:text-slate-100 flex flex-col astra-grid-bg">
-        <header className="border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-[#0D1322]/90 backdrop-blur-xs">
+      <div className="min-h-screen ambient-canvas astra-grid-bg text-slate-900 dark:text-slate-100 flex flex-col">
+        <header className="border-b glass-sidebar sticky top-0 z-30">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
             <button
               type="button"
@@ -227,11 +229,21 @@ export function LandingAndAuth({
                 setError(null);
                 setInfoMessage(null);
               }}
-              className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+              className="font-display text-lg font-bold tracking-tight gradient-text whitespace-nowrap shrink-0"
             >
               PREPZO
             </button>
             <div className="flex items-center gap-2 shrink-0">
+              {onOpenGuestAi && (
+                <button
+                  type="button"
+                  onClick={onOpenGuestAi}
+                  className="min-h-[40px] px-3 rounded-xl glass-panel-muted text-xs font-semibold text-indigo-700 dark:text-indigo-300 inline-flex items-center gap-1.5 press-scale"
+                >
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">Ask AI Guru</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onToggleTheme}
@@ -262,7 +274,7 @@ export function LandingAndAuth({
         </header>
 
         <main className="flex-1 flex items-center justify-center p-4 sm:p-8">
-          <div className="w-full max-w-md bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-xl">
+          <div className="w-full max-w-md glass-card rounded-2xl p-6 sm:p-8">
             <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
               {mode === 'register'
                 ? 'Student registration'
@@ -674,18 +686,18 @@ export function LandingAndAuth({
   }
 
   return (
-    <div className="min-h-screen bg-[#F4F6FB] dark:bg-[#090D16] text-slate-900 dark:text-slate-100 astra-grid-bg">
+    <div className="min-h-screen ambient-canvas astra-grid-bg text-slate-900 dark:text-slate-100">
       {/* Top Bar */}
-      <header className="border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-[#0D1322]/90 backdrop-blur-xs sticky top-0 z-30">
+      <header className="border-b glass-sidebar sticky top-0 z-30">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <a
             href="#top"
             className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 flex items-center gap-2"
           >
-            <span className="w-7 h-7 rounded-lg bg-indigo-600 text-white text-xs font-bold flex items-center justify-center">
+            <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 via-violet-600 to-sky-500 text-white text-xs font-bold flex items-center justify-center shadow-md shadow-indigo-500/25">
               PZ
             </span>
-            <span>PREPZO</span>
+            <span className="gradient-text font-extrabold">PREPZO</span>
           </a>
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
             <a href="#how-it-works" className="hover:text-slate-900 dark:hover:text-white whitespace-nowrap shrink-0">
@@ -700,11 +712,21 @@ export function LandingAndAuth({
           </nav>
           <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton compact />
+            {onOpenGuestAi && (
+              <button
+                type="button"
+                onClick={onOpenGuestAi}
+                className="hidden sm:inline-flex min-h-[40px] px-3.5 rounded-xl glass-panel-muted text-xs font-semibold text-indigo-700 dark:text-indigo-300 items-center gap-1.5 press-scale"
+              >
+                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>AI Guru</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleTheme}
               aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200/80 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:bg-slate-100/70 dark:hover:bg-slate-800/70"
             >
               {theme === 'dark' ? (
                 <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" />
@@ -722,7 +744,7 @@ export function LandingAndAuth({
             <button
               type="button"
               onClick={() => setMode('register')}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold whitespace-nowrap shrink-0 transition-colors"
+              className="min-h-[44px] px-4 py-2 rounded-xl btn-vibrant text-sm font-semibold whitespace-nowrap shrink-0"
             >
               Get started
             </button>
@@ -738,34 +760,46 @@ export function LandingAndAuth({
               <Sparkles className="w-4 h-4" aria-hidden="true" />
               <span>CBSE Class 10 · 2026–27 Board AI Planner</span>
             </p>
-            <h1 className="mt-2 font-display text-3xl sm:text-5xl font-bold text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
-              What should I study now, and why?
+            <h1 className="mt-2 font-display text-3xl sm:text-5xl font-extrabold text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
+              What should I study now, and{' '}
+              <span className="gradient-text">why?</span>
             </h1>
             <p className="mt-4 text-base sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
               Aim for 100% across all 5 subjects with complete NCERT chapters, scientific mastery
-              roadmaps, spaced revision, cohort goals, and an always-ready AI tutor.
+              roadmaps, spaced revision, unlimited AI Guru uploads, and two-way voice tutoring.
             </p>
 
             {error && (
-              <div role="alert" className="mt-4 p-3 rounded-xl bg-rose-500/10 text-sm text-rose-600 dark:text-rose-300">
+              <div role="alert" className="mt-4 p-3 rounded-xl bg-rose-500/12 border border-rose-500/30 text-sm text-rose-600 dark:text-rose-300">
                 {error}
               </div>
             )}
 
             <div className="mt-6 flex flex-wrap items-center gap-3">
+              {onOpenGuestAi && (
+                <button
+                  type="button"
+                  onClick={onOpenGuestAi}
+                  data-testid="landing-open-ai-guru"
+                  className="min-h-[46px] px-5 py-3 rounded-xl btn-vibrant font-semibold text-sm inline-flex items-center gap-2"
+                >
+                  <Sparkles className="w-4 h-4" aria-hidden="true" />
+                  <span>Talk to AI Guru (Voice &amp; Uploads)</span>
+                </button>
+              )}
               <button
                 type="button"
                 disabled={busy}
                 onClick={handleGoogleSignIn}
-                className="min-h-[44px] px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm inline-flex items-center gap-2 transition-colors shadow-md shadow-indigo-600/20"
+                className="min-h-[46px] px-5 py-3 rounded-xl glass-card text-slate-900 dark:text-white font-semibold text-sm inline-flex items-center gap-2 press-scale"
               >
-                <Cloud className="w-4 h-4" aria-hidden="true" />
-                <span>Continue with Google (Cloud Sync)</span>
+                <Cloud className="w-4 h-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+                <span>Continue with Google</span>
               </button>
               <button
                 type="button"
                 onClick={() => setMode('register')}
-                className="min-h-[44px] px-5 py-3 rounded-xl bg-white dark:bg-[#111827] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-semibold text-sm inline-flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                className="min-h-[46px] px-5 py-3 rounded-xl glass-panel-muted text-slate-900 dark:text-white font-semibold text-sm inline-flex items-center gap-2 press-scale"
               >
                 <span>Create student account</span>
                 <ArrowRight className="w-4 h-4" aria-hidden="true" />
@@ -774,25 +808,25 @@ export function LandingAndAuth({
                 type="button"
                 disabled={busy}
                 onClick={() => handleDemoLogin('student')}
-                className="min-h-[44px] px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-sm hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                className="min-h-[46px] px-4 py-3 rounded-xl border border-slate-200/80 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 font-semibold text-sm hover:bg-white/60 dark:hover:bg-slate-800/60 transition-colors press-scale"
               >
                 {busy ? 'Opening demo…' : 'Explore Demo Student'}
               </button>
             </div>
 
-            <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+            <div className="mt-6 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
               <span>Full 5-subject NCERT syllabus</span>
               <span aria-hidden="true">·</span>
-              <span>Target 100% default</span>
+              <span>Unlimited file &amp; PDF uploads</span>
               <span aria-hidden="true">·</span>
-              <span>Built-in Gemini AI Tutor &amp; Quizzes</span>
+              <span>Two-way Neural Voice AI Guru</span>
             </div>
           </div>
 
-          {/* Interactive Astra-Inspired Product Preview */}
-          <div className="lg:col-span-6 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 flex flex-col justify-between shadow-xl">
+          {/* Interactive Glassmorphism Product Preview */}
+          <div className="lg:col-span-6 glass-card card-interactive rounded-2xl p-5 sm:p-6 flex flex-col justify-between">
             <div>
-              <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800/80">
                 <div>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Next exam · Mathematics (Standard) · Target 100%
@@ -808,7 +842,7 @@ export function LandingAndAuth({
               </div>
 
               <div className="mt-4 space-y-3">
-                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800">
+                <div className="p-3.5 rounded-xl glass-panel-muted">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-slate-900 dark:text-white">
                       Spaced recall: Introduction to Trigonometry
@@ -823,7 +857,7 @@ export function LandingAndAuth({
                   </p>
                 </div>
 
-                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800">
+                <div className="p-3.5 rounded-xl glass-panel-muted">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-slate-900 dark:text-white">
                       Nationalism in India · Scientific Roadmap
@@ -840,7 +874,7 @@ export function LandingAndAuth({
               </div>
             </div>
 
-            <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <div className="mt-5 pt-4 border-t border-slate-200/70 dark:border-slate-800/80 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span>Free study hours calmly scheduled — never overloaded.</span>
               <button
                 type="button"
@@ -855,8 +889,10 @@ export function LandingAndAuth({
 
         {/* How it works */}
         <section id="how-it-works" className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
-            <Calendar className="w-5 h-5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+          <div className="glass-card card-interactive rounded-2xl p-5">
+            <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500/20 to-sky-500/20 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+              <Calendar className="w-5 h-5" aria-hidden="true" />
+            </span>
             <h2 className="mt-3 font-display text-lg font-bold text-slate-900 dark:text-white">
               1. Free study hours, balanced
             </h2>
@@ -865,8 +901,10 @@ export function LandingAndAuth({
               at 85% and keeps one light half-day each week.
             </p>
           </div>
-          <div id="engine" className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
-            <Clock className="w-5 h-5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+          <div id="engine" className="glass-card card-interactive rounded-2xl p-5">
+            <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-500/20 to-indigo-500/20 text-violet-600 dark:text-violet-400 flex items-center justify-center">
+              <Clock className="w-5 h-5" aria-hidden="true" />
+            </span>
             <h2 className="mt-3 font-display text-lg font-bold text-slate-900 dark:text-white">
               2. Guided mastery roadmap
             </h2>
@@ -875,8 +913,10 @@ export function LandingAndAuth({
               through Concept Checks, 20+ PYQs, editable spaced dates, and AI quizzes.
             </p>
           </div>
-          <div id="privacy" className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
-            <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+          <div id="privacy" className="glass-card card-interactive rounded-2xl p-5">
+            <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500/20 to-teal-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+              <ShieldCheck className="w-5 h-5" aria-hidden="true" />
+            </span>
             <h2 className="mt-3 font-display text-lg font-bold text-slate-900 dark:text-white">
               3. Built for minors’ safety
             </h2>

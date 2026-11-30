@@ -412,6 +412,11 @@ function ensureColumn(db: DatabaseSync, table: string, column: string, definitio
 }
 
 export function initializeSchema(db: DatabaseSync): void {
+  try {
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
+  } catch {
+    // :memory: databases do not require WAL
+  }
   db.exec(SCHEMA_SQL);
   ensureColumn(db, 'profiles', 'leaderboard_opt_in', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(

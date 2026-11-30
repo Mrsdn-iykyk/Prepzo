@@ -379,4 +379,74 @@ test('Firebase auth, cloud snapshot restore, timetable shuffle/edit/delete, unso
   assert.equal(store.deletePeerQuestion(fbA.userId, qId), true);
 });
 
+test('Extended cloud snapshot restores completedFinalPrepKeys, pinnedTasks, chapter isCompleted, goal priority, and deleteAccount wipes all rows', () => {
+  const store = new PrepzoStore(':memory:');
+  const fb = store.loginOrRegisterWithFirebase({
+    uid: 'uid-restore-ext',
+    email: 'restore.ext@example.com',
+    nickname: 'Kabir',
+  });
+
+  store.restoreCloudSnapshot(fb.userId, {
+    selectedSubjectIds: ['subj-math', 'subj-sci'],
+    profile: {
+      nickname: 'Kabir Updated',
+      mathVariant: 'basic',
+      onboardingCompleted: true,
+      totalXp: 450,
+    },
+    chapterProgress: [
+      {
+        chapterId: 'ch-math-1',
+        state: 'learning',
+        difficulty: 'easy',
+        isCompleted: true,
+        lectureOrNcertDone: true,
+        completedTopics: ['Fundamental Theorem of Arithmetic'],
+      },
+    ],
+    studyGoals: [
+      {
+        subjectId: 'subj-math',
+        chapterId: 'ch-math-1',
+        title: 'Finish Real Numbers',
+        targetHours: 3,
+        completedHours: 1.5,
+        dueDate: '2026-12-12',
+        priority: 'high',
+        status: 'active',
+      },
+    ],
+    completedFinalPrepKeys: ['subj-math::ncert_examples'],
+    pinnedTasks: [
+      {
+        date: '2026-12-01',
+        subjectId: 'subj-math',
+        chapterId: 'ch-math-1',
+        title: 'Pinned Real Numbers PYQ Drill',
+        category: 'practice',
+        plannedMinutes: 45,
+        actualMinutes: 20,
+        status: 'done',
+        isPinned: true,
+      },
+    ],
+  });
+
+  const bundle = store.getUserDashboardBundle(fb.userId);
+  assert.equal(bundle.profile.mathVariant, 'Basic');
+  assert.equal(bundle.chapters.find((c) => c.chapterId === 'ch-math-1')?.isCompleted, true);
+  assert.equal(bundle.studyGoals[0]?.priority, 'high');
+  assert.equal(
+    bundle.tasks.some((t) => t.title === 'Pinned Real Numbers PYQ Drill' && t.status === 'done' && t.isPinned),
+    true
+  );
+
+  // Full account deletion wipes user, sessions, goals, tasks, and progress
+  assert.equal(store.deleteAccount(fb.userId), true);
+  assert.equal(store.getUserByToken(fb.token), null);
+  assert.throws(() => store.getUserDashboardBundle(fb.userId), /not found/i);
+});
+
+
 

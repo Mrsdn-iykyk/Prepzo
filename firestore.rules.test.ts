@@ -4,15 +4,12 @@ import path from 'node:path';
 import test from 'node:test';
 
 /**
- * Security Rules Structural & Dirty-Dozen Policy Verification
- * Mirrors all 12 Dirty Dozen payloads against the active firestore.rules assertions
- * and verifies that @firebase/eslint-plugin-security-rules gates remain intact.
+ * Security Rules Structural & Adversarial Policy Verification
+ * Verifies strict single-student owner-only isolation, self-service deletion,
+ * schema whitelisting, and zero cross-user/admin read or write paths in firestore.rules.
  */
 const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
-const rulesExist = fs.existsSync(rulesPath);
-const rulesContent = rulesExist
-  ? fs.readFileSync(rulesPath, 'utf8')
-  : fs.readFileSync(path.resolve(process.cwd(), 'DRAFT_firestore.rules'), 'utf8');
+const rulesContent = fs.readFileSync(rulesPath, 'utf8');
 
 test('Global safety net deny-all rule is first match inside databases/{database}/documents', () => {
   const matchIdx = rulesContent.indexOf('match /databases/{database}/documents');
@@ -21,32 +18,46 @@ test('Global safety net deny-all rule is first match inside databases/{database}
   assert.match(rulesContent, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;\s*\}/);
 });
 
-test('Dirty Dozen #1-#3: requires signed-in verified users and blocks cross-user PII reads', () => {
+test('Strict single-student owner-only isolation: zero cross-user or admin bypasses on private documents', () => {
+  assert.equal(rulesContent.includes('isAdmin('), false, 'Admin cross-user bypass must not exist');
+  assert.equal(rulesContent.includes('peerQuestions'), false, 'Unused cross-user peerQuestions path must not exist');
   assert.match(rulesContent, /function isVerifiedUser\(\)/);
   assert.match(rulesContent, /request\.auth\.token\.email_verified == true/);
+
+  // Both private/profile and private/cloudState require isVerifiedUser() && isValidId(userId) && isOwner(userId) for get and delete
   assert.match(rulesContent, /match \/users\/\{userId\}\/private\/profile/);
-  assert.match(rulesContent, /allow get: if isOwner\(userId\) \|\| isAdmin\(\);/);
-  assert.match(rulesContent, /allow list: if false;/);
+  assert.match(rulesContent, /match \/users\/\{userId\}\/private\/cloudState/);
+  const getMatches = rulesContent.match(/allow get: if isVerifiedUser\(\) && isValidId\(userId\) && isOwner\(userId\);/g) ?? [];
+  assert.equal(getMatches.length, 2, 'Both private/profile and private/cloudState must enforce verified owner-only get');
+
+  const deleteMatches = rulesContent.match(/allow delete: if isVerifiedUser\(\) && isValidId\(userId\) && isOwner\(userId\);/g) ?? [];
+  assert.equal(deleteMatches.length, 2, 'Both private/profile and private/cloudState must allow verified owner-only delete');
+
+  const listDenyMatches = rulesContent.match(/allow list: if false;/g) ?? [];
+  assert.equal(listDenyMatches.length, 2, 'Both private/profile and private/cloudState must disable list');
 });
 
-test('Dirty Dozen #4-#6: enforces strict keys, identity integrity, and ID regex bounds', () => {
+test('Enforces strict keys, identity integrity, ID regex bounds, and validated profile/cloudState fields', () => {
   assert.match(rulesContent, /function isValidId\(id\)/);
   assert.match(rulesContent, /\^\[a-zA-Z0-9_\\\\-\]\+\$/);
   assert.match(rulesContent, /data\.keys\(\)\.hasAll\(/);
   assert.match(rulesContent, /data\.keys\(\)\.hasOnly\(/);
-  assert.match(rulesContent, /incoming\(\)\.authorUid == request\.auth\.uid/);
+  assert.match(rulesContent, /data\.ownerId == request\.auth\.uid/);
+  assert.match(rulesContent, /profileMap\.mathVariant in \['standard', 'basic'\]/);
+  assert.match(rulesContent, /'completedFinalPrepKeys'/);
+  assert.match(rulesContent, /'pinnedTasks'/);
 });
 
-test('Dirty Dozen #7-#9: enforces request.time, immutable ownership, and terminal resolved locking', () => {
+test('Enforces request.time and immutable ownership/createdAt timestamps', () => {
   assert.match(rulesContent, /incoming\(\)\.createdAt == request\.time/);
   assert.match(rulesContent, /incoming\(\)\.updatedAt == request\.time/);
   assert.match(rulesContent, /incoming\(\)\.ownerId == existing\(\)\.ownerId/);
-  assert.match(rulesContent, /existing\(\)\.status == 'open'/);
+  assert.match(rulesContent, /incoming\(\)\.createdAt == existing\(\)\.createdAt/);
 });
 
-test('Dirty Dozen #10-#12: Master Gate exists/get on answers, size bounds on strings/arrays, verified admin check', () => {
-  assert.match(rulesContent, /exists\(\/databases\/\$\(database\)\/documents\/peerQuestions\/\$\(questionId\)\)/);
-  assert.match(rulesContent, /get\(\/databases\/\$\(database\)\/documents\/peerQuestions\/\$\(questionId\)\)\.data\.visibility == 'cohort'/);
-  assert.match(rulesContent, /allow list: if isSignedIn\(\) && existing\(\)\.visibility == 'cohort';/);
-  assert.match(rulesContent, /request\.auth\.token\.email == 'mr\.sdn29102010@gmail\.com'/);
+test('Test connection doc permits only get for signed-in users and blocks list/writes', () => {
+  assert.match(
+    rulesContent,
+    /match \/test\/connection\s*\{\s*allow get: if isSignedIn\(\);\s*allow list, create, update, delete: if false;\s*\}/
+  );
 });

@@ -1,6 +1,13 @@
 import { GoogleGenAI, Type, ThinkingLevel, type FunctionDeclaration } from '@google/genai';
+import {
+  normalizeBase64Payload,
+  type AiAttachmentInput,
+} from '../engine/aiAttachments';
+import { extractImageMimeAndBase64, stripLatexForSpeech } from '../engine/voice';
 
 const MODEL = 'gemini-4-hydrogen';
+const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
+const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -11,6 +18,70 @@ function getAiClient(): GoogleGenAI {
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
+}
+
+async function resolveAttachmentParts(
+  ai: GoogleGenAI,
+  attachments: AiAttachmentInput[]
+): Promise<Array<Record<string, unknown>>> {
+  const parts: Array<Record<string, unknown>> = [];
+  let inlineBytesBudget = 0;
+
+  for (const att of attachments) {
+    if (att.kind === 'text') {
+      const content = (att.textContent || '').trim();
+      if (content) {
+        parts.push({
+          text: `=== Attached Document: ${att.name} (${att.mimeType}) ===\n${content}\n=== End of ${att.name} ===`,
+        });
+        continue;
+      }
+      if (att.base64Data) {
+        const cleanB64 = normalizeBase64Payload(att.base64Data);
+        parts.push({
+          inlineData: {
+            mimeType: 'text/plain',
+            data: cleanB64,
+          },
+        });
+      }
+      continue;
+    }
+
+    if (!att.base64Data) continue;
+    const cleanB64 = normalizeBase64Payload(att.base64Data);
+    const approxBytes = Math.ceil((cleanB64.length * 3) / 4);
+
+    // Keep small files inline for minimum latency, and automatically promote larger or cumulative payloads to Gemini Files API
+    if (approxBytes <= 3_500_000 && inlineBytesBudget + approxBytes <= 12_000_000) {
+      inlineBytesBudget += approxBytes;
+      parts.push({
+        inlineData: {
+          mimeType: att.mimeType,
+          data: cleanB64,
+        },
+      });
+    } else {
+      const bytes = Buffer.from(cleanB64, 'base64');
+      const uploaded = await ai.files.upload({
+        file: new Blob([bytes], { type: att.mimeType }),
+        config: {
+          mimeType: att.mimeType,
+          displayName: att.name,
+        },
+      });
+      if (uploaded.uri) {
+        parts.push({
+          fileData: {
+            fileUri: uploaded.uri,
+            mimeType: uploaded.mimeType || att.mimeType,
+          },
+        });
+      }
+    }
+  }
+
+  return parts;
 }
 
 export interface GeneratedQuizQuestion {
@@ -126,88 +197,127 @@ const TIMETABLE_TOOL_DECLARATIONS: FunctionDeclaration[] = [
   },
 ];
 
+export interface TutorStudentContext {
+  nickname: string;
+  mathVariant: string;
+  today?: string;
+  activeChapter?: {
+    subjectName: string;
+    title: string;
+    topics: string[];
+    state: string;
+    masteryScore: number;
+    topGainAction: string;
+  } | null;
+  openMistakes: Array<{ chapterTitle: string; category: string; promptSummary: string; fixNote: string }>;
+  weakestChapters: Array<{ title: string; subjectName: string; masteryScore: number }>;
+  availableSubjects?: Array<{ id: string; name: string }>;
+  todayTasks?: Array<{ id: string; subjectId: string; subjectName: string; title: string; plannedMinutes: number; status: string }>;
+}
+
 export async function askAstraTutor(params: {
   prompt: string;
   history: Array<{ role: 'user' | 'model'; text: string }>;
-  studentContext: {
-    nickname: string;
-    mathVariant: string;
-    today?: string;
-    activeChapter?: {
-      subjectName: string;
-      title: string;
-      topics: string[];
-      state: string;
-      masteryScore: number;
-      topGainAction: string;
-    } | null;
-    openMistakes: Array<{ chapterTitle: string; category: string; promptSummary: string; fixNote: string }>;
-    weakestChapters: Array<{ title: string; subjectName: string; masteryScore: number }>;
-    availableSubjects?: Array<{ id: string; name: string }>;
-    todayTasks?: Array<{ id: string; subjectId: string; subjectName: string; title: string; plannedMinutes: number; status: string }>;
-  };
+  attachments?: AiAttachmentInput[];
+  deepMode?: boolean;
+  isGuest?: boolean;
+  studentContext?: TutorStudentContext | null;
   executePlanAction?: PlanActionExecutor;
 }): Promise<{ reply: string; planUpdated: boolean; actionSummary?: string }> {
   const ai = getAiClient();
-  const { prompt, history, studentContext, executePlanAction } = params;
+  const {
+    prompt,
+    history,
+    attachments = [],
+    deepMode = false,
+    isGuest = false,
+    studentContext,
+    executePlanAction,
+  } = params;
 
-  const ctxLines: string[] = [
-    `Student: ${studentContext.nickname} (CBSE Class 10, Mathematics ${studentContext.mathVariant}).${studentContext.today ? ` Today is ${studentContext.today}.` : ''}`,
+  const ctxLines: string[] = [];
+  if (studentContext && !isGuest) {
+    ctxLines.push(
+      `Student: ${studentContext.nickname} (CBSE Class 10, Mathematics ${studentContext.mathVariant}).${studentContext.today ? ` Today is ${studentContext.today}.` : ''}`
+    );
+    if (studentContext.activeChapter) {
+      const ch = studentContext.activeChapter;
+      ctxLines.push(
+        `Focused Chapter: ${ch.subjectName} — "${ch.title}" (Topics: ${ch.topics.join(', ')}; Current state: ${ch.state}; Mastery: ${ch.masteryScore}/100; Next gap: ${ch.topGainAction}).`
+      );
+    }
+    if (studentContext.availableSubjects && studentContext.availableSubjects.length > 0) {
+      ctxLines.push(
+        `Enrolled subjects (use exact IDs when editing timetable): ${studentContext.availableSubjects
+          .map((s) => `${s.id} = ${s.name}`)
+          .join(', ')}.`
+      );
+    }
+    if (studentContext.todayTasks && studentContext.todayTasks.length > 0) {
+      ctxLines.push(
+        `Today's tasks: ${studentContext.todayTasks
+          .map((t) => `[taskId="${t.id}" | ${t.subjectName} | ${t.plannedMinutes}m | ${t.status}] ${t.title}`)
+          .join(' ; ')}.`
+      );
+    }
+    if (studentContext.weakestChapters.length > 0) {
+      ctxLines.push(
+        `Weakest chapters right now: ${studentContext.weakestChapters
+          .map((w) => `${w.title} (${w.subjectName}, ${w.masteryScore}/100)`)
+          .join('; ')}.`
+      );
+    }
+    if (studentContext.openMistakes.length > 0) {
+      ctxLines.push(
+        `Open mistakes in journal: ${studentContext.openMistakes
+          .slice(0, 4)
+          .map((m) => `[${m.chapterTitle} · ${m.category}] ${m.promptSummary}`)
+          .join(' | ')}.`
+      );
+    }
+  } else {
+    ctxLines.push(
+      'Visitor is talking with PREPZO AI Guru openly (guest session). Provide comprehensive, crystal-clear academic mastery help across any uploaded notes, PDFs, images, audio, or CBSE/STEM questions.'
+    );
+  }
+
+  const attachmentParts = attachments.length > 0 ? await resolveAttachmentParts(ai, attachments) : [];
+  const effectivePrompt =
+    prompt.trim() ||
+    (attachments.length > 0
+      ? 'Analyze all attached study files thoroughly. Extract key concepts, solve any questions step by step, highlight important formulas or traps, and give a clear summary.'
+      : 'Hello AI Guru!');
+
+  const userParts: Array<Record<string, unknown>> = [
+    ...attachmentParts,
+    { text: effectivePrompt },
   ];
-  if (studentContext.activeChapter) {
-    const ch = studentContext.activeChapter;
-    ctxLines.push(
-      `Focused Chapter: ${ch.subjectName} — "${ch.title}" (Topics: ${ch.topics.join(', ')}; Current state: ${ch.state}; Mastery: ${ch.masteryScore}/100; Next gap: ${ch.topGainAction}).`
-    );
-  }
-  if (studentContext.availableSubjects && studentContext.availableSubjects.length > 0) {
-    ctxLines.push(
-      `Enrolled subjects (use exact IDs when editing timetable): ${studentContext.availableSubjects
-        .map((s) => `${s.id} = ${s.name}`)
-        .join(', ')}.`
-    );
-  }
-  if (studentContext.todayTasks && studentContext.todayTasks.length > 0) {
-    ctxLines.push(
-      `Today's tasks: ${studentContext.todayTasks
-        .map((t) => `[taskId="${t.id}" | ${t.subjectName} | ${t.plannedMinutes}m | ${t.status}] ${t.title}`)
-        .join(' ; ')}.`
-    );
-  }
-  if (studentContext.weakestChapters.length > 0) {
-    ctxLines.push(
-      `Weakest chapters right now: ${studentContext.weakestChapters
-        .map((w) => `${w.title} (${w.subjectName}, ${w.masteryScore}/100)`)
-        .join('; ')}.`
-    );
-  }
-  if (studentContext.openMistakes.length > 0) {
-    ctxLines.push(
-      `Open mistakes in journal: ${studentContext.openMistakes
-        .slice(0, 4)
-        .map((m) => `[${m.chapterTitle} · ${m.category}] ${m.promptSummary}`)
-        .join(' | ')}.`
-    );
-  }
 
   const contents: Array<Record<string, unknown>> = [
-    ...history.slice(-8).map((turn) => ({
+    ...history.slice(-30).map((turn) => ({
       role: turn.role,
       parts: [{ text: turn.text }],
     })),
     {
       role: 'user',
-      parts: [{ text: prompt }],
+      parts: userParts,
     },
   ];
 
+  const useDeepReasoning = deepMode || attachments.length > 0;
+
   const systemInstruction = [
-    'You are PREPZO Astra Tutor, a clear, encouraging, academically rigorous CBSE Class 10 study coach across Mathematics, Science, English, Bengali, Social Science, and Agriculture (408).',
-    'You CAN edit the student’s live study plan when they ask to add a task, replace a task, shuffle today’s plan, or replan with extra/less time by calling the provided timetable tools directly.',
+    'You are PREPZO AI Guru, a deeply knowledgeable, encouraging, academically rigorous CBSE Class 10 & STEM/Humanities tutor.',
+    executePlanAction
+      ? 'You CAN edit the student’s live study plan when they ask to add a task, replace a task, shuffle today’s plan, or replan with extra/less time by calling the provided timetable tools directly.'
+      : 'Explain concepts clearly, solve problems step by step, and verify answers against all attached files, photos, PDFs, audio, or text notes.',
+    'When files, images, PDFs, audio, or notes are uploaded, examine EVERY attached item carefully, reference specific details from them, solve unanswered questions step by step, and synthesize the highest-value insights without omitting edge cases.',
     'Format math expressions using KaTeX-compatible LaTeX delimiters: inline $...$ or display $$...$$.',
-    'Never claim to predict actual CBSE board exam marks. Never reproduce copyrighted textbook pages verbatim — explain concepts clearly in your own words, give concrete examples, and end with 1 actionable next step aligned to the student’s mastery roadmap.',
-    'Keep responses crisp, well-structured with short bullet points, and under 260 words unless the student asks for a full step-by-step derivation.',
-    `Live student context:\n${ctxLines.join('\n')}`,
+    'Never claim to predict actual CBSE board exam marks. Never reproduce copyrighted textbook pages verbatim — explain concepts clearly in your own words and give concrete worked examples.',
+    useDeepReasoning
+      ? 'Provide thorough, well-structured, high-value explanations with clear headings, formulas, worked derivations, and practical exam takeaways.'
+      : 'Keep responses crisp, well-structured with short bullet points, and end with 1 actionable next step.',
+    `Context:\n${ctxLines.join('\n')}`,
   ].join('\n\n');
 
   let planUpdated = false;
@@ -222,7 +332,9 @@ export async function askAstraTutor(params: {
         ...(executePlanAction
           ? { tools: [{ functionDeclarations: TIMETABLE_TOOL_DECLARATIONS }] }
           : {}),
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        thinkingConfig: {
+          thinkingLevel: useDeepReasoning ? ThinkingLevel.HIGH : ThinkingLevel.LOW,
+        },
       },
     });
 
@@ -363,8 +475,6 @@ export async function generateChapterQuiz(params: {
   };
 }
 
-import { extractImageMimeAndBase64 } from '../engine/voice';
-
 export async function analyzeMistakeCoach(params: {
   subjectName: string;
   chapterTitle: string;
@@ -427,48 +537,29 @@ export async function askAstraVoiceAudio(params: {
   audioBase64: string;
   mimeType: string;
   history: Array<{ role: 'user' | 'model'; text: string }>;
-  studentContext: {
-    nickname: string;
-    mathVariant: string;
-    today?: string;
-    activeChapter?: {
-      subjectName: string;
-      title: string;
-      topics: string[];
-      state: string;
-      masteryScore: number;
-      topGainAction: string;
-    } | null;
-    openMistakes: Array<{ chapterTitle: string; category: string; promptSummary: string; fixNote: string }>;
-    weakestChapters: Array<{ title: string; subjectName: string; masteryScore: number }>;
-    availableSubjects?: Array<{ id: string; name: string }>;
-    todayTasks?: Array<{ id: string; subjectId: string; subjectName: string; title: string; plannedMinutes: number; status: string }>;
-  };
+  attachments?: AiAttachmentInput[];
+  deepMode?: boolean;
+  isGuest?: boolean;
+  studentContext?: TutorStudentContext | null;
   executePlanAction?: PlanActionExecutor;
 }): Promise<{ transcript: string; reply: string; planUpdated: boolean; actionSummary?: string }> {
   const ai = getAiClient();
 
-  // Step 1: Transcribe the student's spoken audio faithfully
+  // Step 1: Dedicated Gemini speech transcription model for high-accuracy voice capture
   const transcribeResponse = await ai.models.generateContent({
-    model: MODEL,
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          {
-            inlineData: {
-              mimeType: params.mimeType,
-              data: params.audioBase64,
-            },
+    model: TRANSCRIBE_MODEL,
+    contents: {
+      parts: [
+        {
+          inlineData: {
+            mimeType: params.mimeType,
+            data: normalizeBase64Payload(params.audioBase64),
           },
-          {
-            text: 'Transcribe verbatim what the CBSE Class 10 student said in this audio clip. Return ONLY the spoken transcript text with no extra commentary.',
-          },
-        ],
-      },
-    ],
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+        {
+          text: 'Transcribe verbatim what the speaker said in this audio clip (preserve academic/math terms faithfully). Return ONLY the spoken transcript text.',
+        },
+      ],
     },
   });
 
@@ -477,10 +568,13 @@ export async function askAstraVoiceAudio(params: {
     throw new Error('Could not hear any speech in the recorded audio.');
   }
 
-  // Step 2: Run the full Astra Tutor + live timetable editing tools on the transcript
+  // Step 2: Run the full AI Guru (+ any attached files & timetable tools if signed in)
   const tutorResult = await askAstraTutor({
     prompt: transcript,
     history: params.history,
+    attachments: params.attachments,
+    deepMode: params.deepMode,
+    isGuest: params.isGuest,
     studentContext: params.studentContext,
     executePlanAction: params.executePlanAction,
   });
@@ -490,6 +584,57 @@ export async function askAstraVoiceAudio(params: {
     reply: tutorResult.reply,
     planUpdated: tutorResult.planUpdated,
     actionSummary: tutorResult.actionSummary,
+  };
+}
+
+export type AstraVoiceName = 'Zephyr' | 'Kore' | 'Puck' | 'Charon' | 'Fenrir';
+
+export async function synthesizeAstraSpeech(params: {
+  text: string;
+  voiceName?: AstraVoiceName;
+  style?: string;
+}): Promise<{ audioBase64: string; mimeType: string }> {
+  const ai = getAiClient();
+  const cleanText = stripLatexForSpeech(params.text).slice(0, 3500);
+  if (!cleanText) {
+    throw new Error('No speakable text provided.');
+  }
+  const voiceName: AstraVoiceName = params.voiceName || 'Zephyr';
+
+  const response = await ai.models.generateContent({
+    model: TTS_MODEL,
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            text: cleanText,
+            speechMetadata: {
+              style:
+                params.style ||
+                'Warm, clear, encouraging academic mentor explaining concepts naturally',
+            },
+          },
+        ],
+      },
+    ],
+    config: {
+      responseModalities: ['AUDIO'],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: { voiceName },
+        },
+      },
+    },
+  });
+
+  const audioBase64 = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+  if (!audioBase64) {
+    throw new Error('Gemini TTS returned no audio data.');
+  }
+  return {
+    audioBase64,
+    mimeType: 'audio/wav',
   };
 }
 

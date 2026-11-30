@@ -91,8 +91,8 @@ export function OnboardingFlow({
   }
 
   return (
-    <div className="min-h-screen bg-[#F4F6FB] dark:bg-[#090D16] text-slate-900 dark:text-slate-100 flex items-center justify-center p-4 sm:p-6 astra-grid-bg">
-      <div className="w-full max-w-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-xl">
+    <div className="min-h-screen ambient-canvas astra-grid-bg text-slate-900 dark:text-slate-100 flex items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-2xl glass-card rounded-2xl p-6 sm:p-8 shadow-xl">
         <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
           <div>
             <p className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
@@ -371,7 +371,7 @@ export function OnboardingFlow({
             <button
               type="button"
               onClick={() => setStep((s) => (s === 1 ? 2 : 3))}
-              className="min-h-[44px] px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold"
+              className="min-h-[44px] px-5 py-2 rounded-xl btn-vibrant text-sm font-semibold"
             >
               Continue
             </button>
@@ -380,7 +380,7 @@ export function OnboardingFlow({
               type="button"
               disabled={saving}
               onClick={() => saveAndFinish(false)}
-              className="min-h-[44px] px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold inline-flex items-center gap-2"
+              className="min-h-[44px] px-5 py-2 rounded-xl btn-vibrant text-sm font-semibold inline-flex items-center gap-2"
             >
               <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
               <span>{saving ? 'Generating plan…' : 'Generate my study plan'}</span>

@@ -59,7 +59,7 @@ export function ProgressView({ bundle, onRefresh, onOpenChapter }: ProgressViewP
 
       {/* 4 distinct measures */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-1">
+        <div className="glass-card rounded-2xl p-4 space-y-1">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Activity</div>
           <div className="font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
             {formatMinutesAsHours(totalStudyMinutes)}
@@ -69,7 +69,7 @@ export function ProgressView({ bundle, onRefresh, onOpenChapter }: ProgressViewP
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-1">
+        <div className="glass-card rounded-2xl p-4 space-y-1">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Progress</div>
           <div className="font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
             {chaptersStartedOrDone}/{bundle.chapters.length}
@@ -79,7 +79,7 @@ export function ProgressView({ bundle, onRefresh, onOpenChapter }: ProgressViewP
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-1">
+        <div className="glass-card rounded-2xl p-4 space-y-1">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Mastery</div>
           <div className="font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
             {avgMastery}/100
@@ -89,7 +89,7 @@ export function ProgressView({ bundle, onRefresh, onOpenChapter }: ProgressViewP
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-1">
+        <div className="glass-card rounded-2xl p-4 space-y-1">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Readiness</div>
           <div className="font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
             {bundle.subjectReadiness.filter((s) => s.score !== null).length}/
@@ -102,7 +102,7 @@ export function ProgressView({ bundle, onRefresh, onOpenChapter }: ProgressViewP
       </section>
 
       {/* Up-to-Board Evolution Journey & Badges */}
-      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-5">
+      <section className="glass-card rounded-2xl p-5 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
             <span className="w-9 h-9 rounded-xl bg-indigo-600/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
@@ -219,7 +219,7 @@ export function ProgressView({ bundle, onRefresh, onOpenChapter }: ProgressViewP
       </section>
 
       {/* Overall & Per-Subject Syllabus Remaining Tracker */}
-      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+      <section className="glass-card rounded-2xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-2">
             <BookOpen className="w-5 h-5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
@@ -277,7 +277,7 @@ export function ProgressView({ bundle, onRefresh, onOpenChapter }: ProgressViewP
       </section>
 
       {/* Subject Focus */}
-      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+      <section className="glass-card rounded-2xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
           <div>
             <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
@@ -343,7 +343,7 @@ export function ProgressView({ bundle, onRefresh, onOpenChapter }: ProgressViewP
       </section>
 
       {/* Final-preparation centre ordered by exam date */}
-      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+      <section className="glass-card rounded-2xl p-5 space-y-4">
         <div className="pb-3 border-b border-slate-200 dark:border-slate-800">
           <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
             Final preparation audit (ordered by exam date)

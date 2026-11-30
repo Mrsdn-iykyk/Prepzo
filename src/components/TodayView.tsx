@@ -19,7 +19,7 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
-import { apiRequest } from '../lib/api';
+import { apiRequest, getStoredPreference, setStoredPreference } from '../lib/api';
 import { toIstDateString } from '../engine/gamification';
 import { addDaysToDateString } from '../engine/revision';
 import { formatDurationCompact, formatMinutesAsHours } from '../engine/roadmap';
@@ -73,8 +73,22 @@ export function TodayView({
   onStartFocus,
   onCelebrate,
 }: TodayViewProps) {
-  const [subTab, setSubTab] = useState<TodaySubTab>('today');
-  const [quickStudyMode, setQuickStudyMode] = useState(false);
+  const [subTab, setSubTabState] = useState<TodaySubTab>(() => {
+    const saved = getStoredPreference('today_subtab', 'today');
+    return saved === 'planner' || saved === 'revisions' ? saved : 'today';
+  });
+  const [quickStudyMode, setQuickStudyModeState] = useState(() => getStoredPreference('quick_study_mode', '') === '1');
+  const setSubTab = (tab: TodaySubTab) => {
+    setSubTabState(tab);
+    setStoredPreference('today_subtab', tab);
+  };
+  const setQuickStudyMode = (updater: boolean | ((prev: boolean) => boolean)) => {
+    setQuickStudyModeState((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      setStoredPreference('quick_study_mode', next ? '1' : '0');
+      return next;
+    });
+  };
   const [busyId, setBusyId] = useState<string | null>(null);
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -559,7 +573,7 @@ export function TodayView({
             <div
               role="tablist"
               aria-label="Today views"
-              className="inline-flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 self-start sm:self-auto"
+              className="inline-flex items-center gap-1 p-1 rounded-xl glass-card self-start sm:self-auto"
             >
               {(
                 [
@@ -576,8 +590,8 @@ export function TodayView({
                   onClick={() => setSubTab(t.id)}
                   className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
                     subTab === t.id
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      ? 'btn-vibrant'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/70 dark:hover:bg-slate-800/70'
                   }`}
                 >
                   {t.label}
@@ -606,30 +620,30 @@ export function TodayView({
         />
       </header>
 
-      {/* Quick Astra AI Bar */}
+      {/* Quick AI Guru Bar */}
       <form
         onSubmit={handleQuickAiAsk}
-        className="bg-white dark:bg-[#111827] border border-indigo-500/25 dark:border-indigo-500/30 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shadow-xs"
+        className="glass-card border-indigo-500/25 dark:border-indigo-500/30 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
       >
         <div className="flex items-center gap-2.5 flex-1 min-w-0">
-          <span className="w-8 h-8 rounded-xl bg-indigo-600/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+          <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 via-violet-600 to-sky-500 text-white flex items-center justify-center shrink-0 shadow-sm">
             <Sparkles className="w-4 h-4" aria-hidden="true" />
           </span>
           <input
             type="text"
             value={quickAiInput}
             onChange={(e) => setQuickAiInput(e.target.value)}
-            placeholder="Ask PREPZO AI a doubt or concept…"
-            aria-label="Ask PREPZO AI"
+            placeholder="Ask AI Guru anything, or tap Ask AI to upload unlimited files & talk with voice…"
+            aria-label="Ask AI Guru"
             className="flex-1 min-h-[40px] bg-transparent text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
           />
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="submit"
-            className="min-h-[40px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+            className="min-h-[40px] px-4 rounded-xl btn-vibrant text-xs font-semibold"
           >
-            Ask AI
+            Ask AI Guru
           </button>
           <button
             type="button"
@@ -640,7 +654,7 @@ export function TodayView({
                 quizMode: 'concept_check',
               })
             }
-            className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="min-h-[40px] px-3.5 rounded-xl glass-panel-muted text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-400 press-scale"
           >
             AI Quiz
           </button>
@@ -667,7 +681,7 @@ export function TodayView({
       )}
 
       {bundle.latestPlanSummary?.calmNotice && (
-        <div className="p-3.5 rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 flex items-start gap-2.5">
+        <div className="p-3.5 rounded-xl glass-card text-sm text-slate-900 dark:text-slate-100 flex items-start gap-2.5">
           <Sparkles className="w-4 h-4 text-violet-600 dark:text-violet-400 mt-0.5 shrink-0" aria-hidden="true" />
           <div>
             <span className="font-semibold">Plan updated: </span>
@@ -727,7 +741,7 @@ export function TodayView({
           {/* Desktop 2-column Dashboard */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             {/* Left column: Today's plan */}
-            <section className="lg:col-span-7 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+            <section className="lg:col-span-7 glass-card rounded-2xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
                 <div>
                   <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
@@ -1010,7 +1024,7 @@ export function TodayView({
                   <button
                     type="button"
                     onClick={() => handleReplan({ preserveToday: false })}
-                    className="min-h-[44px] px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold"
+                    className="min-h-[44px] px-4 py-2 rounded-xl btn-vibrant text-xs font-semibold"
                   >
                     Generate today’s plan
                   </button>
@@ -1283,7 +1297,7 @@ export function TodayView({
             {/* Right column: Revisions, Weak chapters, Study Goals, Open Mistakes */}
             <div className="lg:col-span-5 space-y-6">
               {/* Due revisions */}
-              <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+              <section className="glass-card rounded-2xl p-5 space-y-3">
                 <div className="flex items-center justify-between">
                   <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
                     Due revisions ({dueRevisions.length})
@@ -1331,7 +1345,7 @@ export function TodayView({
               </section>
 
               {/* Active Study Goals */}
-              <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+              <section className="glass-card rounded-2xl p-5 space-y-3">
                 <div className="flex items-center justify-between">
                   <h2 className="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                     <Target className="w-4 h-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
@@ -1380,7 +1394,7 @@ export function TodayView({
               </section>
 
               {/* Open Mistakes visible on Dashboard */}
-              <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+              <section className="glass-card rounded-2xl p-5 space-y-3">
                 <div className="flex items-center justify-between">
                   <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
                     Open mistakes ({openMistakes.length})
@@ -1442,7 +1456,7 @@ export function TodayView({
               </section>
 
               {/* Syllabus Remaining Tracker */}
-              <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+              <section className="glass-card rounded-2xl p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                     <BookOpen className="w-4 h-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
@@ -1475,7 +1489,7 @@ export function TodayView({
               </section>
 
               {/* Weakest board chapters */}
-              <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+              <section className="glass-card rounded-2xl p-5 space-y-3">
                 <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
                   Weakest board chapters
                 </h2>
@@ -1545,7 +1559,7 @@ export function TodayView({
           {showAddTask && (
             <form
               onSubmit={handleAddTask}
-              className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
+              className="glass-card rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
             >
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Day</label>
@@ -1643,7 +1657,7 @@ export function TodayView({
               return (
                 <div
                   key={dateStr}
-                  className={`bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 space-y-3 ${
+                  className={`glass-card rounded-2xl p-3.5 space-y-3 ${
                     hiddenOnMobile ? 'hidden lg:block' : 'block'
                   }`}
                 >
@@ -1714,7 +1728,7 @@ export function TodayView({
       )}
 
       {subTab === 'revisions' && (
-        <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+        <section className="glass-card rounded-2xl p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
             <div>
               <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
@@ -1796,7 +1810,7 @@ export function TodayView({
           aria-labelledby="recall-modal-title"
           className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div className="w-full max-w-md bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-2xl">
+          <div className="w-full max-w-md glass-card rounded-2xl p-6 space-y-4 shadow-2xl">
             <h2 id="recall-modal-title" className="font-display text-lg font-bold text-slate-900 dark:text-white">
               Log recall · {recallChapter.title}
             </h2>

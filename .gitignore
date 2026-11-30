@@ -1,8 +1,16 @@
 node_modules/
 build/
 dist/
+dev-dist/
 coverage/
 .DS_Store
 *.log
 .env*
 !.env.example
+prepzo.db*
+*firebase-adminsdk*.json
+*service-account*.json
+serviceAccountKey.json
+*.pem
+*.key
+DRAFT_firestore.rules

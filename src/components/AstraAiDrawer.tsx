@@ -1,20 +1,44 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+} from 'react';
 import {
   AlertCircle,
   BookOpen,
+  Brain,
   CheckCircle2,
+  FileAudio,
+  FileCode2,
+  FileText,
+  FileVideo,
+  Headphones,
+  Image as ImageIcon,
   Loader2,
   Mic,
   MicOff,
+  Paperclip,
   Send,
   Sparkles,
   Square,
+  Trash2,
+  Upload,
   Volume2,
   VolumeX,
   X,
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import {
+  classifyAttachmentMime,
+  formatAttachmentBytes,
+  normalizeBase64Payload,
+  type AiAttachmentInput,
+} from '../engine/aiAttachments';
 import { stripLatexForSpeech } from '../engine/voice';
 import type { DashboardBundle } from '../types/app';
 import { RichMathText } from './MathText';
@@ -29,18 +53,24 @@ export interface AiDrawerTriggerOptions {
 interface AstraAiDrawerProps {
   open: boolean;
   onClose: () => void;
-  bundle: DashboardBundle;
-  initialMode: 'chat' | 'quiz';
-  initialChapterId: string | null;
-  initialQuizMode: 'concept_check' | 'question_accuracy' | 'chapter_test';
-  initialPrompt: string;
-  onRefresh: () => Promise<void>;
+  bundle?: DashboardBundle | null;
+  isGuest?: boolean;
+  initialMode?: 'chat' | 'quiz';
+  initialChapterId?: string | null;
+  initialQuizMode?: 'concept_check' | 'question_accuracy' | 'chapter_test';
+  initialPrompt?: string;
+  onRefresh?: () => Promise<void>;
+}
+
+interface AttachmentItem extends AiAttachmentInput {
+  previewUrl?: string;
 }
 
 interface ChatMessage {
   role: 'user' | 'model';
   text: string;
   actionSummary?: string;
+  attachedNames?: string[];
 }
 
 interface QuizQuestion {
@@ -60,47 +90,144 @@ interface GeneratedQuiz {
   questions: QuizQuestion[];
 }
 
-const STARTER_PROMPTS = [
+type VoicePersona = 'Zephyr' | 'Kore' | 'Puck' | 'Charon' | 'Fenrir';
+
+const VOICE_PERSONAS: Array<{ id: VoicePersona; label: string }> = [
+  { id: 'Zephyr', label: 'Zephyr · Warm Mentor' },
+  { id: 'Kore', label: 'Kore · Clear Studio' },
+  { id: 'Puck', label: 'Puck · Energetic' },
+  { id: 'Charon', label: 'Charon · Deep Calm' },
+  { id: 'Fenrir', label: 'Fenrir · Focused' },
+];
+
+const STUDENT_STARTER_PROMPTS = [
   'Explain the core concepts and common CBSE traps for this chapter',
   'Give me a 0.5h (30 min) step-by-step study sprint right now',
   'Add 45m Trigonometry practice to today’s study plan',
   'Shuffle today’s study plan for fresh variety',
 ];
 
+const GUEST_STARTER_PROMPTS = [
+  'Solve any Physics, Math, Chemistry, or Biology problem step by step',
+  'Analyze my uploaded PDF notes, textbook photos, or voice memo',
+  'Explain Quadratic Equations and Trigonometric Identities from scratch',
+  'Quiz me orally on key NCERT Class 10 Science formulas',
+];
+
+function createAttachmentId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+async function readFileAsAttachment(file: File): Promise<AttachmentItem> {
+  const { kind, normalizedMimeType } = classifyAttachmentMime(file.name, file.type);
+  const id = createAttachmentId();
+
+  if (kind === 'text') {
+    const textContent = await file.text();
+    return {
+      id,
+      name: file.name,
+      mimeType: normalizedMimeType || 'text/plain',
+      sizeBytes: file.size,
+      kind,
+      textContent,
+    };
+  }
+
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+    reader.onload = () =>
+      typeof reader.result === 'string'
+        ? resolve(reader.result)
+        : reject(new Error(`Unexpected format for ${file.name}.`));
+    reader.readAsDataURL(file);
+  });
+
+  const base64Data = normalizeBase64Payload(dataUrl);
+  return {
+    id,
+    name: file.name,
+    mimeType: normalizedMimeType,
+    sizeBytes: file.size,
+    kind,
+    base64Data,
+    previewUrl: kind === 'image' ? dataUrl : undefined,
+  };
+}
+
+function AttachmentKindIcon({ kind }: { kind: AiAttachmentInput['kind'] }) {
+  switch (kind) {
+    case 'image':
+      return <ImageIcon className="w-4 h-4 text-sky-500 shrink-0" aria-hidden="true" />;
+    case 'pdf':
+      return <FileText className="w-4 h-4 text-rose-500 shrink-0" aria-hidden="true" />;
+    case 'audio':
+      return <FileAudio className="w-4 h-4 text-violet-500 shrink-0" aria-hidden="true" />;
+    case 'video':
+      return <FileVideo className="w-4 h-4 text-amber-500 shrink-0" aria-hidden="true" />;
+    case 'text':
+      return <FileCode2 className="w-4 h-4 text-emerald-500 shrink-0" aria-hidden="true" />;
+    default:
+      return <Paperclip className="w-4 h-4 text-indigo-500 shrink-0" aria-hidden="true" />;
+  }
+}
+
 export function AstraAiDrawer({
   open,
   onClose,
-  bundle,
-  initialMode,
-  initialChapterId,
-  initialQuizMode,
-  initialPrompt,
+  bundle = null,
+  isGuest = false,
+  initialMode = 'chat',
+  initialChapterId = null,
+  initialQuizMode = 'concept_check',
+  initialPrompt = '',
   onRefresh,
 }: AstraAiDrawerProps) {
-  const [tab, setTab] = useState<'chat' | 'quiz'>(initialMode);
+  const effectiveGuest = isGuest || !bundle;
+  const [tab, setTab] = useState<'chat' | 'quiz'>(effectiveGuest ? 'chat' : initialMode);
   const [chapterId, setChapterId] = useState<string>(
-    initialChapterId || bundle.chapters[0]?.chapterId || ''
+    initialChapterId || bundle?.chapters[0]?.chapterId || ''
   );
 
-  // Chat state
+  // Chat & Knowledge Vault state
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
+  const [persistAttachments, setPersistAttachments] = useState(true);
+  const [deepMode, setDeepMode] = useState(true);
+  const [isDragging, setIsDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
-  // Voice Mode & Speech Synthesis state
+  // Two-Way Voice Studio state
   const [isListening, setIsListening] = useState(false);
   const [voiceModeLabel, setVoiceModeLabel] = useState<'speech' | 'audio' | null>(null);
   const [micError, setMicError] = useState<string | null>(null);
-  const [autoSpeak, setAutoSpeak] = useState(false);
+  const [autoSpeak, setAutoSpeak] = useState(true);
+  const [handsFreeLoop, setHandsFreeLoop] = useState(false);
+  const [voicePersona, setVoicePersona] = useState<VoicePersona>('Zephyr');
   const [speakingIdx, setSpeakingIdx] = useState<number | null>(null);
+  const [synthesizingAudio, setSynthesizingAudio] = useState(false);
 
   const recognitionRef = useRef<{ stop?: () => void; abort?: () => void } | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsObjectUrlRef = useRef<string | null>(null);
+  const handsFreeLoopRef = useRef<boolean>(false);
 
-  // Quiz state
+  useEffect(() => {
+    handsFreeLoopRef.current = handsFreeLoop;
+  }, [handsFreeLoop]);
+
+  // Quiz state (signed-in students)
   const [quizMode, setQuizMode] = useState<'concept_check' | 'question_accuracy' | 'chapter_test'>(
     initialQuizMode
   );
@@ -114,13 +241,17 @@ export function AstraAiDrawer({
 
   useEffect(() => {
     if (!open) return;
-    setTab(initialMode);
+    setTab(effectiveGuest ? 'chat' : initialMode);
     if (initialChapterId) setChapterId(initialChapterId);
     setQuizMode(initialQuizMode);
     if (initialPrompt) setInput(initialPrompt);
-  }, [open, initialMode, initialChapterId, initialQuizMode, initialPrompt]);
+  }, [open, effectiveGuest, initialMode, initialChapterId, initialQuizMode, initialPrompt]);
 
-  function stopVoiceCapture() {
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, chatBusy]);
+
+  const stopVoiceCapture = useCallback(() => {
     try {
       recognitionRef.current?.stop?.();
     } catch {
@@ -137,85 +268,223 @@ export function AstraAiDrawer({
     }
     setIsListening(false);
     setVoiceModeLabel(null);
-  }
+  }, []);
 
-  function stopSpeaking() {
+  const stopSpeaking = useCallback(() => {
+    if (ttsAudioRef.current) {
+      ttsAudioRef.current.pause();
+      ttsAudioRef.current.src = '';
+      ttsAudioRef.current = null;
+    }
+    if (ttsObjectUrlRef.current) {
+      URL.revokeObjectURL(ttsObjectUrlRef.current);
+      ttsObjectUrlRef.current = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
     setSpeakingIdx(null);
-  }
+    setSynthesizingAudio(false);
+  }, []);
 
   useEffect(() => {
     if (!open) {
       stopVoiceCapture();
       stopSpeaking();
+      setHandsFreeLoop(false);
     }
-  }, [open]);
+  }, [open, stopVoiceCapture, stopSpeaking]);
 
   useEffect(() => {
     return () => {
       stopVoiceCapture();
       stopSpeaking();
     };
-  }, []);
+  }, [stopVoiceCapture, stopSpeaking]);
 
   if (!open) return null;
 
-  const activeChapter = bundle.chapters.find((c) => c.chapterId === chapterId) ?? null;
+  const activeChapter = bundle?.chapters.find((c) => c.chapterId === chapterId) ?? null;
 
-  function speakReply(rawText: string, messageIndex: number) {
+  async function addFiles(fileList: FileList | File[]) {
+    const incoming = Array.from(fileList);
+    if (incoming.length === 0) return;
+    setChatError(null);
+    try {
+      const processed = await Promise.all(incoming.map((f) => readFileAsAttachment(f)));
+      setAttachments((prev) => [...prev, ...processed]);
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Could not load selected file(s).');
+    }
+  }
+
+  function handleDragEnter(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(true);
+  }
+
+  function handleDragOver(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  function handleDragLeave(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.currentTarget === e.target) {
+      setIsDragging(false);
+    }
+  }
+
+  function handleDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+      void addFiles(e.dataTransfer.files);
+    }
+  }
+
+  function handlePaste(e: ClipboardEvent<HTMLInputElement>) {
+    const items = e.clipboardData?.files;
+    if (items && items.length > 0) {
+      e.preventDefault();
+      void addFiles(items);
+    }
+  }
+
+  function removeAttachment(id: string) {
+    setAttachments((prev) => prev.filter((item) => item.id !== id));
+  }
+
+  function speakWithBrowserSynthesis(rawText: string, messageIndex: number, allowLoop: boolean) {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      setMicError('Voice playback is not supported in this browser.');
+      setSpeakingIdx(null);
       return;
     }
     const clean = stripLatexForSpeech(rawText);
-    if (!clean) return;
+    if (!clean) {
+      setSpeakingIdx(null);
+      return;
+    }
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(clean);
     utterance.lang = 'en-IN';
-    utterance.rate = 1.0;
-    utterance.onend = () => setSpeakingIdx(null);
+    utterance.rate = 1.02;
+    utterance.onend = () => {
+      setSpeakingIdx(null);
+      if (allowLoop && handsFreeLoopRef.current) {
+        void toggleVoiceMode();
+      }
+    };
     utterance.onerror = () => setSpeakingIdx(null);
     setSpeakingIdx(messageIndex);
     window.speechSynthesis.speak(utterance);
   }
 
+  async function speakReply(rawText: string, messageIndex: number, allowLoop = false) {
+    stopSpeaking();
+    const clean = stripLatexForSpeech(rawText);
+    if (!clean) return;
+
+    setSpeakingIdx(messageIndex);
+    setSynthesizingAudio(true);
+
+    try {
+      const ttsEndpoint = effectiveGuest ? '/api/ai/public/tts' : '/api/ai/tts';
+      const res = await apiRequest<{ audioBase64: string; mimeType: string }>(ttsEndpoint, {
+        method: 'POST',
+        body: {
+          text: clean.slice(0, 3500),
+          voiceName: voicePersona,
+        },
+      });
+      setSynthesizingAudio(false);
+
+      const binaryStr = atob(res.audioBase64);
+      const bytes = new Uint8Array(binaryStr.length);
+      for (let i = 0; i < binaryStr.length; i++) {
+        bytes[i] = binaryStr.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: res.mimeType || 'audio/wav' });
+      const url = URL.createObjectURL(blob);
+      ttsObjectUrlRef.current = url;
+      const audio = new Audio(url);
+      ttsAudioRef.current = audio;
+
+      audio.onended = () => {
+        stopSpeaking();
+        if (allowLoop && handsFreeLoopRef.current) {
+          void toggleVoiceMode();
+        }
+      };
+      audio.onerror = () => {
+        stopSpeaking();
+        speakWithBrowserSynthesis(rawText, messageIndex, allowLoop);
+      };
+      await audio.play();
+    } catch {
+      setSynthesizingAudio(false);
+      // Graceful fallback to browser speechSynthesis so voice works offline or when neural TTS is unavailable
+      speakWithBrowserSynthesis(rawText, messageIndex, allowLoop);
+    }
+  }
+
   async function sendChatPrompt(textToSend: string) {
     const trimmed = textToSend.trim();
-    if (!trimmed || chatBusy) return;
+    if ((!trimmed && attachments.length === 0) || chatBusy) return;
 
-    const nextMessages: ChatMessage[] = [...messages, { role: 'user', text: trimmed }];
+    const currentAttachments = [...attachments];
+    const attachedNames = currentAttachments.map((a) => a.name);
+    const displayPrompt =
+      trimmed || `Analyze ${attachedNames.length} attached file${attachedNames.length === 1 ? '' : 's'}`;
+
+    const nextMessages: ChatMessage[] = [
+      ...messages,
+      { role: 'user', text: displayPrompt, attachedNames },
+    ];
     setMessages(nextMessages);
     setInput('');
+    if (!persistAttachments) {
+      setAttachments([]);
+    }
     setChatError(null);
     setChatBusy(true);
 
     try {
-      const res = await apiRequest<{ reply: string; planUpdated?: boolean; actionSummary?: string }>(
-        '/api/ai/chat',
-        {
-          method: 'POST',
-          body: {
-            prompt: trimmed,
-            chapterId: chapterId || null,
-            history: messages.slice(-10).map((m) => ({ role: m.role, text: m.text })),
-          },
-        }
+      const endpoint = effectiveGuest ? '/api/ai/public/chat' : '/api/ai/chat';
+      const payloadAttachments: AiAttachmentInput[] = currentAttachments.map(
+        ({ previewUrl: _previewUrl, ...rest }) => rest
       );
+
+      const res = await apiRequest<{
+        reply: string;
+        planUpdated?: boolean;
+        actionSummary?: string;
+      }>(endpoint, {
+        method: 'POST',
+        body: {
+          prompt: trimmed,
+          chapterId: effectiveGuest ? null : chapterId || null,
+          history: messages.slice(-24).map((m) => ({ role: m.role, text: m.text })),
+          attachments: payloadAttachments,
+          deepMode,
+        },
+      });
       const updatedMessages: ChatMessage[] = [
         ...nextMessages,
         { role: 'model', text: res.reply, actionSummary: res.actionSummary },
       ];
       setMessages(updatedMessages);
-      if (res.planUpdated) {
+      if (res.planUpdated && onRefresh) {
         await onRefresh();
       }
-      if (autoSpeak) {
-        speakReply(res.reply, updatedMessages.length - 1);
+      if (autoSpeak || handsFreeLoopRef.current) {
+        void speakReply(res.reply, updatedMessages.length - 1, handsFreeLoopRef.current);
       }
     } catch (err) {
-      setChatError(err instanceof Error ? err.message : 'PREPZO AI is currently unavailable.');
+      setChatError(err instanceof Error ? err.message : 'PREPZO AI Guru is currently unavailable.');
     } finally {
       setChatBusy(false);
     }
@@ -239,32 +508,47 @@ export function AstraAiDrawer({
       const audioBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
       const mimeType = blob.type || 'audio/webm';
 
+      const endpoint = effectiveGuest ? '/api/ai/public/voice' : '/api/ai/voice';
+      const currentAttachments = [...attachments];
+      const payloadAttachments: AiAttachmentInput[] = currentAttachments.map(
+        ({ previewUrl: _previewUrl, ...rest }) => rest
+      );
+
       const res = await apiRequest<{
         transcript: string;
         reply: string;
         planUpdated?: boolean;
         actionSummary?: string;
-      }>('/api/ai/voice', {
+      }>(endpoint, {
         method: 'POST',
         body: {
           audioBase64,
           mimeType,
-          chapterId: chapterId || null,
-          history: messages.slice(-10).map((m) => ({ role: m.role, text: m.text })),
+          chapterId: effectiveGuest ? null : chapterId || null,
+          history: messages.slice(-24).map((m) => ({ role: m.role, text: m.text })),
+          attachments: payloadAttachments,
+          deepMode,
         },
       });
 
       const updatedMessages: ChatMessage[] = [
         ...messages,
-        { role: 'user', text: res.transcript || 'Voice question' },
+        {
+          role: 'user',
+          text: res.transcript || 'Voice question',
+          attachedNames: currentAttachments.map((a) => a.name),
+        },
         { role: 'model', text: res.reply, actionSummary: res.actionSummary },
       ];
       setMessages(updatedMessages);
-      if (res.planUpdated) {
+      if (!persistAttachments) {
+        setAttachments([]);
+      }
+      if (res.planUpdated && onRefresh) {
         await onRefresh();
       }
-      if (autoSpeak) {
-        speakReply(res.reply, updatedMessages.length - 1);
+      if (autoSpeak || handsFreeLoopRef.current) {
+        void speakReply(res.reply, updatedMessages.length - 1, handsFreeLoopRef.current);
       }
     } catch (err) {
       setChatError(err instanceof Error ? err.message : 'Voice AI request failed.');
@@ -276,7 +560,11 @@ export function AstraAiDrawer({
   async function toggleVoiceMode() {
     setMicError(null);
     if (isListening) {
-      if (voiceModeLabel === 'audio' && recorderRef.current && recorderRef.current.state !== 'inactive') {
+      if (
+        voiceModeLabel === 'audio' &&
+        recorderRef.current &&
+        recorderRef.current.state !== 'inactive'
+      ) {
         recorderRef.current.stop();
         setIsListening(false);
         setVoiceModeLabel(null);
@@ -285,6 +573,8 @@ export function AstraAiDrawer({
       }
       return;
     }
+
+    stopSpeaking();
 
     type SpeechRecCtor = new () => {
       lang: string;
@@ -374,21 +664,21 @@ export function AstraAiDrawer({
         recorder.start();
         return;
       } catch {
-        setMicError('Microphone access was blocked. Allow microphone permission to use voice mode.');
+        setMicError('Microphone access was blocked. Allow microphone permission to talk with AI Guru.');
         return;
       }
     }
 
-    setMicError('Voice input is not supported in this browser. Type your question below.');
+    setMicError('Voice input is not supported in this browser. Type or upload files below.');
   }
 
   function handleChatSubmit(e: FormEvent) {
     e.preventDefault();
-    sendChatPrompt(input);
+    void sendChatPrompt(input);
   }
 
   async function handleGenerateQuiz() {
-    if (!chapterId) return;
+    if (!chapterId || effectiveGuest) return;
     setQuizBusy(true);
     setQuizError(null);
     setQuiz(null);
@@ -414,7 +704,7 @@ export function AstraAiDrawer({
   }
 
   async function handleSubmitAndRecordQuiz() {
-    if (!quiz) return;
+    if (!quiz || effectiveGuest) return;
     setQuizSubmitted(true);
 
     const totalItems = quiz.questions.length;
@@ -447,7 +737,7 @@ export function AstraAiDrawer({
         },
       });
       setQuizRecorded(true);
-      await onRefresh();
+      if (onRefresh) await onRefresh();
     } catch (err) {
       setQuizError(err instanceof Error ? err.message : 'Could not record verified quiz score.');
     } finally {
@@ -461,43 +751,70 @@ export function AstraAiDrawer({
     ? quiz.questions.filter((q) => answers[q.id] === q.correctIndex).length
     : 0;
 
+  const starterPrompts = effectiveGuest ? GUEST_STARTER_PROMPTS : STUDENT_STARTER_PROMPTS;
+  const totalAttachmentBytes = attachments.reduce((sum, a) => sum + (a.sizeBytes ?? 0), 0);
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="PREPZO AI Tutor & Quiz Studio"
-      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex justify-end"
+      aria-label="PREPZO AI Guru Studio"
+      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-md flex justify-end"
     >
-      <div className="w-full max-w-2xl h-full bg-white dark:bg-[#0D1322] border-l border-slate-200 dark:border-slate-800 flex flex-col shadow-2xl">
+      <div
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className="relative w-full max-w-2xl h-full bg-white/92 dark:bg-[#0B1120]/92 backdrop-blur-2xl border-l border-slate-200/80 dark:border-slate-700/60 flex flex-col shadow-2xl"
+      >
+        {/* Drag-and-Drop Overlay */}
+        {isDragging && (
+          <div className="absolute inset-0 z-30 bg-indigo-600/20 backdrop-blur-md border-2 border-dashed border-indigo-500 m-3 rounded-2xl flex flex-col items-center justify-center gap-2 pointer-events-none">
+            <Upload className="w-10 h-10 text-indigo-600 dark:text-indigo-300" aria-hidden="true" />
+            <p className="font-display text-lg font-bold text-slate-900 dark:text-white">
+              Drop any study files for AI Guru
+            </p>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Unlimited PDFs, photos, audio, video, code, or notes
+            </p>
+          </div>
+        )}
+
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="w-9 h-9 rounded-xl bg-indigo-600/15 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+        <div className="px-5 py-4 border-b border-slate-200/70 dark:border-slate-800/80 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-600 via-violet-600 to-sky-500 text-white flex items-center justify-center shrink-0 shadow-md shadow-indigo-500/30">
               <Sparkles className="w-5 h-5" aria-hidden="true" />
             </span>
             <div className="min-w-0">
-              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white truncate">
-                PREPZO AI Tutor
+              <h2 className="font-display text-base sm:text-lg font-bold gradient-text truncate">
+                PREPZO AI Guru
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                Contextual CBSE Class 10 coach &amp; verified quiz engine
+                {effectiveGuest
+                  ? 'Open voice & unlimited file tutor · Anyone can ask'
+                  : 'Unlimited uploads · Two-way voice · Live timetable & quizzes'}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {tab === 'chat' && (
               <button
                 type="button"
                 onClick={() => {
                   const next = !autoSpeak;
                   setAutoSpeak(next);
-                  if (!next) stopSpeaking();
+                  if (!next) {
+                    setHandsFreeLoop(false);
+                    stopSpeaking();
+                  }
                 }}
                 aria-pressed={autoSpeak}
                 className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
                   autoSpeak
-                    ? 'border-indigo-500 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                    ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
                     : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
@@ -506,13 +823,13 @@ export function AstraAiDrawer({
                 ) : (
                   <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
                 )}
-                <span className="hidden sm:inline">Auto-speak replies</span>
+                <span className="hidden sm:inline">Voice Reply</span>
               </button>
             )}
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close PREPZO AI"
+              aria-label="Close PREPZO AI Guru"
               className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
             >
               <X className="w-5 h-5" aria-hidden="true" />
@@ -520,63 +837,127 @@ export function AstraAiDrawer({
           </div>
         </div>
 
-        {/* Mode Tabs & Chapter Context Selector */}
-        <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="inline-flex p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800/80 self-start">
-            <button
-              type="button"
-              onClick={() => setTab('chat')}
-              className={`min-h-[36px] px-3.5 rounded-lg text-xs font-semibold transition-colors ${
-                tab === 'chat'
-                  ? 'bg-white dark:bg-indigo-600 text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              Ask Tutor
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('quiz')}
-              className={`min-h-[36px] px-3.5 rounded-lg text-xs font-semibold transition-colors ${
-                tab === 'quiz'
-                  ? 'bg-white dark:bg-indigo-600 text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              Verified AI Quiz
-            </button>
+        {/* Mode Tabs / Voice Studio Bar */}
+        <div className="px-5 py-3 border-b border-slate-200/70 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/50 flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            {!effectiveGuest ? (
+              <div className="inline-flex p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800/80">
+                <button
+                  type="button"
+                  onClick={() => setTab('chat')}
+                  className={`min-h-[36px] px-3.5 rounded-lg text-xs font-semibold transition-colors ${
+                    tab === 'chat'
+                      ? 'bg-white dark:bg-indigo-600 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  AI Guru Chat
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('quiz')}
+                  className={`min-h-[36px] px-3.5 rounded-lg text-xs font-semibold transition-colors ${
+                    tab === 'quiz'
+                      ? 'bg-white dark:bg-indigo-600 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  Verified AI Quiz
+                </button>
+              </div>
+            ) : (
+              <span className="text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+                Open Guest Session · Sign-in optional
+              </span>
+            )}
+
+            {!effectiveGuest && bundle && (
+              <div className="flex items-center gap-2 min-w-0 flex-1 sm:max-w-xs">
+                <BookOpen className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+                <select
+                  aria-label="Context chapter for AI"
+                  value={chapterId}
+                  onChange={(e) => {
+                    setChapterId(e.target.value);
+                    setQuiz(null);
+                  }}
+                  className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-slate-100"
+                >
+                  {bundle.subjects.map((subj) => (
+                    <optgroup key={subj.id} label={subj.name}>
+                      {subj.chapters.map((ch) => (
+                        <option key={ch.id} value={ch.id}>
+                          Ch. {ch.chapterNumber}: {ch.title}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
-          <div className="flex items-center gap-2 min-w-0 flex-1 sm:max-w-xs">
-            <BookOpen className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
-            <select
-              aria-label="Context chapter for AI"
-              value={chapterId}
-              onChange={(e) => {
-                setChapterId(e.target.value);
-                setQuiz(null);
-              }}
-              className="w-full min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-slate-100"
-            >
-              {bundle.subjects.map((subj) => (
-                <optgroup key={subj.id} label={subj.name}>
-                  {subj.chapters.map((ch) => (
-                    <option key={ch.id} value={ch.id}>
-                      Ch. {ch.chapterNumber}: {ch.title}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
-          </div>
+          {tab === 'chat' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                  <Headphones className="w-3.5 h-3.5 text-indigo-500 shrink-0" aria-hidden="true" />
+                  <select
+                    aria-label="AI Guru voice persona"
+                    value={voicePersona}
+                    onChange={(e) => setVoicePersona(e.target.value as VoicePersona)}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/80 text-xs font-medium text-slate-800 dark:text-slate-200"
+                  >
+                    {VOICE_PERSONAS.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !handsFreeLoop;
+                    setHandsFreeLoop(next);
+                    if (next) setAutoSpeak(true);
+                  }}
+                  aria-pressed={handsFreeLoop}
+                  className={`min-h-[34px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                    handsFreeLoop
+                      ? 'border-violet-500 bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Mic className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Hands-Free Loop</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setDeepMode((v) => !v)}
+                aria-pressed={deepMode}
+                className={`min-h-[34px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                  deepMode
+                    ? 'border-sky-500/50 bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Brain className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{deepMode ? 'Deep Guru Mode' : 'Quick Mode'}</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Body */}
         {tab === 'chat' ? (
           <div className="flex-1 flex flex-col min-h-0">
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              {activeChapter && (
-                <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 text-xs flex flex-wrap items-center justify-between gap-2">
+              {!effectiveGuest && activeChapter && (
+                <div className="p-3 rounded-xl glass-panel-muted text-xs flex flex-wrap items-center justify-between gap-2">
                   <span className="text-slate-800 dark:text-indigo-100 font-medium">
                     Context: <strong>{activeChapter.title}</strong> ({activeChapter.subjectName})
                   </span>
@@ -589,21 +970,25 @@ export function AstraAiDrawer({
               )}
 
               {messages.length === 0 && (
-                <div className="py-6 space-y-4">
-                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Ask anything about{' '}
-                    <span className="font-semibold text-slate-900 dark:text-white">
-                      {activeChapter?.title || 'your CBSE Class 10 syllabus'}
-                    </span>
-                    , get step-by-step solutions, or fix recurring mistakes.
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {STARTER_PROMPTS.map((sp) => (
+                <div className="py-4 space-y-4">
+                  <div className="p-4 rounded-2xl glass-panel-muted space-y-2">
+                    <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                      Upload unlimited PDFs, handwritten photo pages, notes, audio clips, or videos—or
+                      talk hands-free using{' '}
+                      <span className="font-semibold text-indigo-700 dark:text-indigo-300">
+                        Two-Way Voice
+                      </span>{' '}
+                      for step-by-step mastery answers.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {starterPrompts.map((sp) => (
                       <button
                         key={sp}
                         type="button"
-                        onClick={() => sendChatPrompt(sp)}
-                        className="text-left p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 hover:border-indigo-400 dark:hover:border-indigo-500 text-xs text-slate-700 dark:text-slate-200 transition-colors"
+                        onClick={() => void sendChatPrompt(sp)}
+                        className="text-left p-3.5 rounded-xl glass-panel-muted hover:border-indigo-400 dark:hover:border-indigo-500 text-xs font-medium text-slate-700 dark:text-slate-200 card-interactive"
                       >
                         {sp}
                       </button>
@@ -618,10 +1003,10 @@ export function AstraAiDrawer({
                   className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
                 >
                   <div
-                    className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm space-y-2 ${
+                    className={`max-w-[90%] rounded-2xl px-4 py-3 text-sm space-y-2 ${
                       m.role === 'user'
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100'
+                        ? 'bg-gradient-to-br from-indigo-600 via-violet-600 to-sky-600 text-white shadow-md shadow-indigo-500/20'
+                        : 'glass-card text-slate-800 dark:text-slate-100'
                     }`}
                   >
                     {m.role === 'model' && m.actionSummary && (
@@ -629,29 +1014,41 @@ export function AstraAiDrawer({
                         Plan updated: {m.actionSummary}
                       </div>
                     )}
+
+                    {m.role === 'user' && m.attachedNames && m.attachedNames.length > 0 && (
+                      <div className="text-[11px] text-indigo-100/95 font-medium pb-1 border-b border-white/20">
+                        Attached ({m.attachedNames.length}): {m.attachedNames.join(' · ')}
+                      </div>
+                    )}
+
                     {m.role === 'user' ? (
                       <p className="leading-relaxed whitespace-pre-wrap">{m.text}</p>
                     ) : (
                       <RichMathText text={m.text} />
                     )}
+
                     {m.role === 'model' && (
-                      <div className="pt-1 flex justify-end">
+                      <div className="pt-1 flex items-center justify-end gap-3">
                         <button
                           type="button"
                           onClick={() =>
-                            speakingIdx === idx ? stopSpeaking() : speakReply(m.text, idx)
+                            speakingIdx === idx ? stopSpeaking() : void speakReply(m.text, idx, false)
                           }
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                          className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
                         >
                           {speakingIdx === idx ? (
                             <>
-                              <Square className="w-3 h-3" aria-hidden="true" />
-                              <span>Stop</span>
+                              {synthesizingAudio ? (
+                                <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Square className="w-3 h-3" aria-hidden="true" />
+                              )}
+                              <span>{synthesizingAudio ? 'Preparing voice…' : 'Stop voice'}</span>
                             </>
                           ) : (
                             <>
                               <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>Listen</span>
+                              <span>Listen ({voicePersona})</span>
                             </>
                           )}
                         </button>
@@ -662,67 +1059,193 @@ export function AstraAiDrawer({
               ))}
 
               {chatBusy && (
-                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <div className="flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
                   <Loader2 className="w-4 h-4 animate-spin text-indigo-500" aria-hidden="true" />
-                  <span>Thinking through CBSE step-by-step guide…</span>
+                  <span>
+                    {attachments.length > 0
+                      ? `Reading ${attachments.length} file${attachments.length === 1 ? '' : 's'} & crafting deep Guru explanation…`
+                      : 'AI Guru is thinking step-by-step…'}
+                  </span>
                 </div>
               )}
 
               {(chatError || micError) && (
                 <div
                   role="alert"
-                  className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2"
+                  className="p-3.5 rounded-xl bg-rose-500/12 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2"
                 >
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                   <span>{chatError || micError}</span>
                 </div>
               )}
+              <div ref={messagesEndRef} />
             </div>
 
+            {/* Unlimited Attachment Vault + Voice + Composer */}
             <form
               onSubmit={handleChatSubmit}
-              className="p-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322] space-y-2"
+              className="p-4 border-t border-slate-200/80 dark:border-slate-800/80 bg-white/80 dark:bg-[#0B1120]/85 backdrop-blur-xl space-y-2.5"
             >
-              {isListening && (
-                <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/25 text-xs text-rose-600 dark:text-rose-300">
-                  <span className="font-semibold">
-                    {voiceModeLabel === 'audio'
-                      ? 'Recording voice question… Tap mic again when finished.'
-                      : 'Listening… Speak your CBSE doubt or timetable edit now.'}
-                  </span>
+              {attachments.length > 0 && (
+                <div
+                  data-testid="ai-attachment-vault"
+                  className="p-2.5 rounded-xl glass-panel-muted space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                      Knowledge Vault · {attachments.length} file{attachments.length === 1 ? '' : 's'} (
+                      {formatAttachmentBytes(totalAttachmentBytes)} · no limit)
+                    </span>
+                    <div className="flex items-center gap-3">
+                      <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={persistAttachments}
+                          onChange={(e) => setPersistAttachments(e.target.checked)}
+                          className="w-3.5 h-3.5 accent-indigo-600"
+                        />
+                        <span>Keep for follow-ups</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setAttachments([])}
+                        className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-semibold hover:underline"
+                      >
+                        <Trash2 className="w-3 h-3" aria-hidden="true" />
+                        <span>Clear all</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2 max-h-28 overflow-y-auto pr-1">
+                    {attachments.map((att) => (
+                      <div
+                        key={att.id}
+                        className="flex items-center gap-2 pl-2 pr-1.5 py-1 rounded-lg bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-xs max-w-[220px]"
+                      >
+                        {att.previewUrl ? (
+                          <img
+                            src={att.previewUrl}
+                            alt={att.name}
+                            className="w-6 h-6 rounded object-cover shrink-0"
+                          />
+                        ) : (
+                          <AttachmentKindIcon kind={att.kind} />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium text-slate-800 dark:text-slate-200">
+                            {att.name}
+                          </div>
+                          <div className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            {formatAttachmentBytes(att.sizeBytes ?? 0)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeAttachment(att.id)}
+                          aria-label={`Remove ${att.name}`}
+                          className="p-1 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-500 hover:text-rose-500"
+                        >
+                          <X className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
+
+              {isListening && (
+                <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-rose-500/12 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+                  <div className="flex items-center gap-2.5">
+                    <span className="inline-flex items-end gap-0.5 h-4" aria-hidden="true">
+                      <span className="w-1 h-4 rounded-full bg-rose-500 voice-wave-bar" />
+                      <span
+                        className="w-1 h-4 rounded-full bg-rose-500 voice-wave-bar"
+                        style={{ animationDelay: '0.15s' }}
+                      />
+                      <span
+                        className="w-1 h-4 rounded-full bg-rose-500 voice-wave-bar"
+                        style={{ animationDelay: '0.3s' }}
+                      />
+                    </span>
+                    <span className="font-semibold">
+                      {voiceModeLabel === 'audio'
+                        ? 'Recording voice for AI Guru… Tap Stop when finished.'
+                        : 'Listening live… Speak naturally to AI Guru.'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void toggleVoiceMode()}
+                    className="text-xs font-bold underline"
+                  >
+                    Stop
+                  </button>
+                </div>
+              )}
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept="image/*,.pdf,application/pdf,audio/*,video/*,text/*,.md,.csv,.json,.js,.ts,.py,.html,.xml,.rtf"
+                aria-label="Upload unlimited study files"
+                data-testid="ai-unlimited-file-input"
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files) {
+                    void addFiles(e.target.files);
+                  }
+                  e.target.value = '';
+                }}
+              />
+
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   disabled={chatBusy}
-                  onClick={toggleVoiceMode}
-                  aria-label={isListening ? 'Stop voice mode' : 'Talk in voice mode'}
-                  className={`min-h-[44px] min-w-[44px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                  onClick={() => fileInputRef.current?.click()}
+                  aria-label="Upload unlimited files"
+                  title="Upload unlimited PDFs, photos, audio, video, code or notes"
+                  className="min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 press-scale"
+                >
+                  <Paperclip className="w-4 h-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+                  <span className="hidden sm:inline">Upload</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={chatBusy}
+                  onClick={() => void toggleVoiceMode()}
+                  aria-label={isListening ? 'Stop voice capture' : 'Talk to AI Guru with voice'}
+                  className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors press-scale ${
                     isListening
-                      ? 'bg-rose-600 border-rose-600 text-white animate-pulse'
+                      ? 'bg-rose-600 border-rose-600 text-white'
                       : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
                   {isListening ? (
                     <MicOff className="w-4 h-4" aria-hidden="true" />
                   ) : (
-                    <Mic className="w-4 h-4" aria-hidden="true" />
+                    <Mic className="w-4 h-4 text-violet-600 dark:text-violet-400" aria-hidden="true" />
                   )}
-                  <span className="hidden sm:inline">{isListening ? 'Stop' : 'Voice'}</span>
+                  <span className="hidden sm:inline">{isListening ? 'Stop' : 'Talk'}</span>
                 </button>
+
                 <input
                   type="text"
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
-                  placeholder="Ask a doubt, speak in Voice Mode, or say 'Add 45m Trigonometry today'…"
-                  aria-label="Ask PREPZO AI a question"
-                  className="flex-1 min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+                  onPaste={handlePaste}
+                  placeholder="Ask AI Guru anything, paste screenshots, or upload unlimited files…"
+                  aria-label="Ask AI Guru a question"
+                  className="flex-1 min-w-0 min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900/90 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
                 />
+
                 <button
                   type="submit"
-                  disabled={chatBusy || !input.trim()}
-                  className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  disabled={chatBusy || (!input.trim() && attachments.length === 0)}
+                  className="min-h-[44px] px-4 rounded-xl btn-vibrant disabled:opacity-50 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
                 >
                   <Send className="w-4 h-4" aria-hidden="true" />
                   <span>Send</span>
@@ -732,7 +1255,7 @@ export function AstraAiDrawer({
           </div>
         ) : (
           <div className="flex-1 overflow-y-auto p-5 space-y-5">
-            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="p-4 rounded-2xl glass-panel-muted space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
@@ -772,7 +1295,7 @@ export function AstraAiDrawer({
                 type="button"
                 disabled={quizBusy || !chapterId}
                 onClick={handleGenerateQuiz}
-                className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-2"
+                className="w-full min-h-[44px] px-4 py-2 rounded-xl btn-vibrant disabled:opacity-50 text-xs font-semibold inline-flex items-center justify-center gap-2"
               >
                 {quizBusy && !quiz ? (
                   <>
@@ -791,7 +1314,7 @@ export function AstraAiDrawer({
             {quizError && (
               <div
                 role="alert"
-                className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2"
+                className="p-3.5 rounded-xl bg-rose-500/12 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2"
               >
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>{quizError}</span>
@@ -812,10 +1335,7 @@ export function AstraAiDrawer({
                 {quiz.questions.map((q, qIdx) => {
                   const chosen = answers[q.id];
                   return (
-                    <div
-                      key={q.id}
-                      className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 space-y-3"
-                    >
+                    <div key={q.id} className="p-4 rounded-2xl glass-card space-y-3">
                       <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                         <span className="font-mono tabular-nums">Q{qIdx + 1}</span>
                         <span>{q.conceptTag}</span>
@@ -828,18 +1348,18 @@ export function AstraAiDrawer({
                           const selected = chosen === oIdx;
                           const isCorrect = oIdx === q.correctIndex;
                           let btnStyle =
-                            'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 hover:border-indigo-400';
+                            'border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-950/70 text-slate-800 dark:text-slate-200 hover:border-indigo-400';
                           if (quizSubmitted) {
                             if (isCorrect) {
                               btnStyle =
-                                'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200';
+                                'border-emerald-500 bg-emerald-50/90 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200';
                             } else if (selected && !isCorrect) {
                               btnStyle =
-                                'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200';
+                                'border-rose-500 bg-rose-50/90 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200';
                             }
                           } else if (selected) {
                             btnStyle =
-                              'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-200';
+                              'border-indigo-600 bg-indigo-50/90 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-200';
                           }
 
                           return (
@@ -862,7 +1382,7 @@ export function AstraAiDrawer({
                         })}
                       </div>
                       {quizSubmitted && (
-                        <div className="p-3 rounded-lg bg-slate-100 dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-300">
+                        <div className="p-3 rounded-lg bg-slate-100/80 dark:bg-slate-950/80 text-xs text-slate-700 dark:text-slate-300">
                           <span className="font-semibold text-slate-900 dark:text-white">
                             Explanation:{' '}
                           </span>
@@ -883,7 +1403,7 @@ export function AstraAiDrawer({
                     Submit &amp; Record to Mastery (1.0× Verified)
                   </button>
                 ) : (
-                  <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-1 text-xs">
+                  <div className="p-4 rounded-xl bg-emerald-500/12 border border-emerald-500/30 space-y-1 text-xs">
                     <div className="font-semibold text-emerald-800 dark:text-emerald-200 text-sm">
                       Score: {quizScoreCount}/{quiz.questions.length} (
                       {Math.round((quizScoreCount / quiz.questions.length) * 100)}%)

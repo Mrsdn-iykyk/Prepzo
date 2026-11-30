@@ -177,9 +177,23 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
   next();
 }
 
+// Simple in-memory rate limiter for public AI routes
+const publicAiAttempts = new Map<string, { count: number; resetAt: number }>();
+function checkPublicAiRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const entry = publicAiAttempts.get(ip);
+  if (!entry || entry.resetAt < now) {
+    publicAiAttempts.set(ip, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  if (entry.count >= 40) return false;
+  entry.count += 1;
+  return true;
+}
+
 async function createApp() {
   const app = express();
-  app.use(express.json({ limit: '6mb' }));
+  app.use(express.json({ limit: '150mb' }));
 
   // Baseline security headers
   app.use((_req, res, next) => {
@@ -484,6 +498,8 @@ async function createApp() {
     studyGoals: z.array(z.any()).max(100).optional(),
     paperScores: z.array(z.any()).max(100).optional(),
     mistakes: z.array(z.any()).max(200).optional(),
+    completedFinalPrepKeys: z.array(z.string().max(100)).max(100).optional(),
+    pinnedTasks: z.array(z.any()).max(100).optional(),
   });
 
   app.post('/api/cloud/restore', requireAuth, (req: AuthedRequest, res) => {
@@ -861,18 +877,27 @@ async function createApp() {
   });
 
   // Server-side Gemini AI Integration Routes
+  const aiAttachmentSchema = z.object({
+    id: z.string().max(120).default(() => crypto.randomUUID()),
+    name: z.string().min(1).max(260),
+    mimeType: z.string().min(3).max(120),
+    sizeBytes: z.number().int().min(0).max(120_000_000).default(0),
+    kind: z.enum(['image', 'pdf', 'audio', 'video', 'text']),
+    base64Data: z.string().optional(),
+    textContent: z.string().max(1_500_000).optional(),
+  });
+
+  const aiHistoryItemSchema = z.object({
+    role: z.enum(['user', 'model']),
+    text: z.string().max(24_000),
+  });
+
   const aiChatSchema = z.object({
-    prompt: z.string().min(1).max(2000),
+    prompt: z.string().max(200_000).default(''),
     chapterId: z.string().nullable().optional(),
-    history: z
-      .array(
-        z.object({
-          role: z.enum(['user', 'model']),
-          text: z.string().max(4000),
-        })
-      )
-      .max(16)
-      .default([]),
+    history: z.array(aiHistoryItemSchema).max(100).default([]),
+    attachments: z.array(aiAttachmentSchema).default([]),
+    deepMode: z.boolean().default(true),
   });
 
   function buildTutorContextAndExecutor(userId: string, chapterId?: string | null) {
@@ -1003,8 +1028,11 @@ async function createApp() {
 
   app.post('/api/ai/chat', requireAuth, async (req: AuthedRequest, res) => {
     const parsed = aiChatSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Please enter a valid question for PREPZO AI.' });
+    if (
+      !parsed.success ||
+      (!parsed.data.prompt.trim() && parsed.data.attachments.length === 0)
+    ) {
+      res.status(400).json({ error: 'Please enter a question or attach study files for AI Guru.' });
       return;
     }
     try {
@@ -1017,6 +1045,8 @@ async function createApp() {
       const result = await askAstraTutor({
         prompt: parsed.data.prompt,
         history: parsed.data.history,
+        attachments: parsed.data.attachments,
+        deepMode: parsed.data.deepMode,
         studentContext,
         executePlanAction,
       });
@@ -1029,18 +1059,12 @@ async function createApp() {
   });
 
   const aiVoiceSchema = z.object({
-    audioBase64: z.string().min(20).max(4_500_000),
-    mimeType: z.string().min(4).max(60),
+    audioBase64: z.string().min(20).max(55_000_000),
+    mimeType: z.string().min(4).max(80),
     chapterId: z.string().nullable().optional(),
-    history: z
-      .array(
-        z.object({
-          role: z.enum(['user', 'model']),
-          text: z.string().max(4000),
-        })
-      )
-      .max(16)
-      .default([]),
+    history: z.array(aiHistoryItemSchema).max(100).default([]),
+    attachments: z.array(aiAttachmentSchema).default([]),
+    deepMode: z.boolean().default(true),
   });
 
   app.post('/api/ai/voice', requireAuth, async (req: AuthedRequest, res) => {
@@ -1059,12 +1083,119 @@ async function createApp() {
         audioBase64: parsed.data.audioBase64,
         mimeType: parsed.data.mimeType,
         history: parsed.data.history,
+        attachments: parsed.data.attachments,
+        deepMode: parsed.data.deepMode,
         studentContext,
         executePlanAction,
       });
       res.json(result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Voice AI service unavailable.';
+      const status = msg.includes('GEMINI_API_KEY') ? 503 : 502;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  const aiTtsSchema = z.object({
+    text: z.string().min(1).max(10_000),
+    voiceName: z.enum(['Zephyr', 'Kore', 'Puck', 'Charon', 'Fenrir']).default('Zephyr'),
+    style: z.string().max(240).optional(),
+  });
+
+  app.post('/api/ai/tts', requireAuth, async (req, res) => {
+    const parsed = aiTtsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please provide text for voice synthesis.' });
+      return;
+    }
+    try {
+      const { synthesizeAstraSpeech } = await import('./src/ai/gemini');
+      const result = await synthesizeAstraSpeech(parsed.data);
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Voice synthesis unavailable.';
+      const status = msg.includes('GEMINI_API_KEY') ? 503 : 502;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  // Open AI Guru endpoints (anyone can talk, upload unlimited study material, & use two-way voice)
+  app.post('/api/ai/public/chat', async (req, res) => {
+    if (!checkPublicAiRateLimit(req.ip || 'local')) {
+      res.status(429).json({ error: 'Too many requests in one minute. Please pause briefly.' });
+      return;
+    }
+    const parsed = aiChatSchema.safeParse(req.body);
+    if (
+      !parsed.success ||
+      (!parsed.data.prompt.trim() && parsed.data.attachments.length === 0)
+    ) {
+      res.status(400).json({ error: 'Please enter a question or upload study files for AI Guru.' });
+      return;
+    }
+    try {
+      const { askAstraTutor } = await import('./src/ai/gemini');
+      const result = await askAstraTutor({
+        prompt: parsed.data.prompt,
+        history: parsed.data.history,
+        attachments: parsed.data.attachments,
+        deepMode: parsed.data.deepMode,
+        isGuest: true,
+        studentContext: null,
+      });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI service unavailable.';
+      const status = msg.includes('GEMINI_API_KEY') ? 503 : 502;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.post('/api/ai/public/voice', async (req, res) => {
+    if (!checkPublicAiRateLimit(req.ip || 'local')) {
+      res.status(429).json({ error: 'Too many requests in one minute. Please pause briefly.' });
+      return;
+    }
+    const parsed = aiVoiceSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please record a clear voice question for AI Guru.' });
+      return;
+    }
+    try {
+      const { askAstraVoiceAudio } = await import('./src/ai/gemini');
+      const result = await askAstraVoiceAudio({
+        audioBase64: parsed.data.audioBase64,
+        mimeType: parsed.data.mimeType,
+        history: parsed.data.history,
+        attachments: parsed.data.attachments,
+        deepMode: parsed.data.deepMode,
+        isGuest: true,
+        studentContext: null,
+      });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Voice AI service unavailable.';
+      const status = msg.includes('GEMINI_API_KEY') ? 503 : 502;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.post('/api/ai/public/tts', async (req, res) => {
+    if (!checkPublicAiRateLimit(req.ip || 'local')) {
+      res.status(429).json({ error: 'Too many requests in one minute. Please pause briefly.' });
+      return;
+    }
+    const parsed = aiTtsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please provide text for voice synthesis.' });
+      return;
+    }
+    try {
+      const { synthesizeAstraSpeech } = await import('./src/ai/gemini');
+      const result = await synthesizeAstraSpeech(parsed.data);
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Voice synthesis unavailable.';
       const status = msg.includes('GEMINI_API_KEY') ? 503 : 502;
       res.status(status).json({ error: msg });
     }
