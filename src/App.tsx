@@ -22,6 +22,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import {
+  ApiHttpError,
   apiRequest,
   clearAllLocalAppStorage,
   flushOfflineQueue,
@@ -36,6 +37,7 @@ import { selectNextUpcomingExam } from './engine/examCountdown';
 import type { DashboardBundle, PrimaryTab, ProfileModalTab } from './types/app';
 import {
   auth,
+  clearFirebaseConfigIssue,
   formatFirebaseClientError,
   isFirebaseApiKeyError,
   subscribeFirebaseConfigIssue,
@@ -43,9 +45,12 @@ import {
 import {
   backupBundleToFirestore,
   buildCloudSnapshotFromBundle,
+  reloadFirebaseVerificationStatus,
+  resendFirebaseVerificationEmail,
   restoreBackupFromFirestore,
   signInWithGooglePopup,
   signOutFirebase,
+  subscribeCloudStateRealtime,
   subscribeFirebaseAuth,
 } from './firebase/cloudSync';
 import { PWAInstallButton } from './pwa/PWAInstallButton';
@@ -135,11 +140,15 @@ export default function App() {
 
   // Firebase Cloud Sync state
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [firebaseEmailVerified, setFirebaseEmailVerified] = useState(false);
   const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(null);
+  const [cloudSyncState, setCloudSyncState] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
   const [syncBusy, setSyncBusy] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [firebaseConfigIssue, setFirebaseConfigIssue] = useState<string | null>(null);
   const lastSyncedSigRef = useRef<string>('');
+  const lastOwnUploadAtRef = useRef<number>(0);
+  const isUploadingRef = useRef<boolean>(false);
 
   const firebaseAuthReadyRef = useRef<boolean>(false);
   const autoRecoveredUidRef = useRef<string | null>(null);
@@ -148,8 +157,34 @@ export default function App() {
     setLoadError(null);
     try {
       if (checkSessionFirst) {
-        const session = await apiRequest<{ authenticated: boolean }>('/api/auth/session');
-        if (!session.authenticated) {
+        let session: { authenticated: boolean } | null = null;
+        let lastSessionErr: unknown = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            session = await apiRequest<{ authenticated: boolean }>('/api/auth/session');
+            lastSessionErr = null;
+            break;
+          } catch (sessionErr) {
+            lastSessionErr = sessionErr;
+            const status = sessionErr instanceof ApiHttpError ? sessionErr.status : 0;
+            if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+              break;
+            }
+            if (attempt < 2) {
+              await new Promise((r) => window.setTimeout(r, attempt === 0 ? 300 : 800));
+            }
+          }
+        }
+        if (lastSessionErr) {
+          const status = lastSessionErr instanceof ApiHttpError ? lastSessionErr.status : 0;
+          if (status === 404 || status === 401) {
+            setStoredToken('');
+            session = { authenticated: false };
+          } else {
+            throw lastSessionErr;
+          }
+        }
+        if (!session?.authenticated) {
           // If the user has an active persisted Firebase session (e.g. after server restart), silently re-link & restore
           let fbUser = auth.currentUser;
           if (!fbUser && !firebaseAuthReadyRef.current) {
@@ -185,11 +220,13 @@ export default function App() {
                 setSyncError(formatFirebaseClientError(err));
                 void signOutFirebase().catch(() => {});
               }
+              setStoredToken('');
               setAuthed(false);
               setBundle(null);
               return;
             }
           } else {
+            setStoredToken('');
             setAuthed(false);
             setBundle(null);
             return;
@@ -201,8 +238,10 @@ export default function App() {
       setAuthed(true);
       setOfflineCount(getOfflineQueue().length);
     } catch (err) {
+      const status = err instanceof ApiHttpError ? err.status : 0;
       const msg = err instanceof Error ? err.message : '';
-      if (msg.toLowerCase().includes('authentication')) {
+      if (status === 401 || status === 404 || msg.toLowerCase().includes('authentication')) {
+        setStoredToken('');
         setAuthed(false);
         setBundle(null);
       } else {
@@ -257,15 +296,34 @@ export default function App() {
     const unsub = subscribeFirebaseAuth((user) => {
       firebaseAuthReadyRef.current = true;
       setFirebaseUser(user);
+      setFirebaseEmailVerified(Boolean(user?.emailVerified));
     });
     return () => unsub();
   }, []);
 
   useEffect(() => subscribeFirebaseConfigIssue(setFirebaseConfigIssue), []);
 
+  // Automatically re-check verification status when student returns to tab after verifying email
+  useEffect(() => {
+    if (!firebaseUser || firebaseEmailVerified) return;
+    const onFocus = async () => {
+      try {
+        const verified = await reloadFirebaseVerificationStatus();
+        if (verified) {
+          setFirebaseEmailVerified(true);
+          setSyncError(null);
+        }
+      } catch {
+        // ignore transient refresh error
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [firebaseUser, firebaseEmailVerified]);
+
   // Auto-restore from Firestore once if local account is brand-new / empty after refresh
   useEffect(() => {
-    if (!authed || !bundle || !firebaseUser?.emailVerified || firebaseConfigIssue) return;
+    if (!authed || !bundle || !firebaseUser || !firebaseEmailVerified || firebaseConfigIssue) return;
     if (autoRecoveredUidRef.current === firebaseUser.uid) return;
     const isLocallyEmpty =
       !bundle.profile.onboardingCompleted &&
@@ -281,9 +339,11 @@ export default function App() {
     restoreBackupFromFirestore(firebaseUser.uid)
       .then(async (snap) => {
         if (snap && (snap.profile.onboardingCompleted || snap.profile.totalXp > 0 || snap.chapterProgress.length > 0)) {
+          lastOwnUploadAtRef.current = Date.now();
           await apiRequest('/api/cloud/restore', { method: 'POST', body: snap });
           await loadBundle(false);
           setLastCloudSyncAt(new Date().toISOString());
+          setCloudSyncState('synced');
         }
       })
       .catch((err) => {
@@ -292,11 +352,41 @@ export default function App() {
           void signOutFirebase().catch(() => {});
         }
       });
-  }, [authed, bundle, firebaseUser, firebaseConfigIssue, loadBundle]);
+  }, [authed, bundle, firebaseUser, firebaseEmailVerified, firebaseConfigIssue, loadBundle]);
 
-  // Debounced auto-sync + pagehide/visibility flush to Google Cloud Firestore across ALL study mutations
+  // Real-time Firestore listener for cross-device updates (skips our own pending/recent writes)
   useEffect(() => {
-    if (!authed || !bundle || !firebaseUser?.emailVerified || !firebaseUser.email || firebaseConfigIssue) return;
+    if (!authed || !firebaseUser || !firebaseEmailVerified || firebaseConfigIssue) return;
+    let active = true;
+    const unsub = subscribeCloudStateRealtime(firebaseUser.uid, async (remoteSnap) => {
+      if (!active || isUploadingRef.current) return;
+      if (Date.now() - lastOwnUploadAtRef.current < 3500) return;
+      const remoteSig = JSON.stringify(remoteSnap);
+      if (remoteSig === lastSyncedSigRef.current) return;
+      try {
+        lastSyncedSigRef.current = remoteSig;
+        lastOwnUploadAtRef.current = Date.now();
+        await apiRequest('/api/cloud/restore', { method: 'POST', body: remoteSnap });
+        if (active) {
+          await loadBundle(false);
+          setLastCloudSyncAt(new Date().toISOString());
+          setCloudSyncState('synced');
+        }
+      } catch {
+        // ignore transient remote restore error
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [authed, firebaseUser, firebaseEmailVerified, firebaseConfigIssue, loadBundle]);
+
+  // Real-time auto-upload + pagehide/visibility/beforeunload flush to Cloud Firestore on every chapter/study change
+  useEffect(() => {
+    if (!authed || !bundle || !firebaseUser || !firebaseEmailVerified || !firebaseUser.email || firebaseConfigIssue) {
+      return;
+    }
     const snapshot = buildCloudSnapshotFromBundle(bundle);
     const sig = JSON.stringify(snapshot);
     if (sig === lastSyncedSigRef.current) return;
@@ -304,62 +394,101 @@ export default function App() {
     let cancelled = false;
     const performSync = async () => {
       if (cancelled) return;
+      isUploadingRef.current = true;
+      setCloudSyncState('syncing');
       try {
+        lastSyncedSigRef.current = sig;
+        lastOwnUploadAtRef.current = Date.now();
         await backupBundleToFirestore(firebaseUser.uid, firebaseUser.email!, bundle);
         if (!cancelled) {
-          lastSyncedSigRef.current = sig;
+          lastOwnUploadAtRef.current = Date.now();
           setLastCloudSyncAt(new Date().toISOString());
+          setCloudSyncState('synced');
           setSyncError(null);
         }
       } catch (err) {
         if (!cancelled) {
+          lastSyncedSigRef.current = '';
+          setCloudSyncState('error');
           setSyncError(formatFirebaseClientError(err));
           if (isFirebaseApiKeyError(err)) {
             void signOutFirebase().catch(() => {});
           }
         }
+      } finally {
+        isUploadingRef.current = false;
       }
     };
 
     const timer = window.setTimeout(() => {
       void performSync();
-    }, 450);
+    }, 120);
 
     const flushOnHide = () => {
       if (document.visibilityState === 'hidden' && sig !== lastSyncedSigRef.current) {
         void performSync();
       }
     };
-    const flushOnPageHide = () => {
+    const flushImmediately = () => {
       if (sig !== lastSyncedSigRef.current) {
         void performSync();
       }
     };
     document.addEventListener('visibilitychange', flushOnHide);
-    window.addEventListener('pagehide', flushOnPageHide);
+    window.addEventListener('pagehide', flushImmediately);
+    window.addEventListener('beforeunload', flushImmediately);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', flushOnHide);
-      window.removeEventListener('pagehide', flushOnPageHide);
+      window.removeEventListener('pagehide', flushImmediately);
+      window.removeEventListener('beforeunload', flushImmediately);
     };
-  }, [authed, bundle, firebaseUser, firebaseConfigIssue]);
+  }, [authed, bundle, firebaseUser, firebaseEmailVerified, firebaseConfigIssue]);
 
   async function handleConnectGoogle() {
     setSyncBusy(true);
     setSyncError(null);
     try {
       const { user } = await signInWithGooglePopup();
+      clearFirebaseConfigIssue();
+      setFirebaseEmailVerified(Boolean(user.emailVerified));
       if (bundle && user.email) {
+        const isLocallyEmpty =
+          !bundle.profile.onboardingCompleted &&
+          bundle.gamification.totalXp === 0 &&
+          bundle.mistakes.length === 0 &&
+          bundle.paperScores.length === 0 &&
+          bundle.studyGoals.length === 0;
+        if (isLocallyEmpty) {
+          const existingCloud = await restoreBackupFromFirestore(user.uid).catch(() => null);
+          if (
+            existingCloud &&
+            (existingCloud.profile.onboardingCompleted ||
+              existingCloud.profile.totalXp > 0 ||
+              existingCloud.chapterProgress.length > 0)
+          ) {
+            lastOwnUploadAtRef.current = Date.now();
+            await apiRequest('/api/cloud/restore', { method: 'POST', body: existingCloud });
+            await loadBundle(false);
+            setLastCloudSyncAt(new Date().toISOString());
+            setCloudSyncState('synced');
+            return;
+          }
+        }
+        const snap = buildCloudSnapshotFromBundle(bundle);
+        lastSyncedSigRef.current = JSON.stringify(snap);
+        lastOwnUploadAtRef.current = Date.now();
         await backupBundleToFirestore(user.uid, user.email, bundle);
-        lastSyncedSigRef.current = JSON.stringify(buildCloudSnapshotFromBundle(bundle));
         setLastCloudSyncAt(new Date().toISOString());
+        setCloudSyncState('synced');
       }
     } catch (err) {
       const msg = formatFirebaseClientError(err);
       if (!msg.includes('popup-closed-by-user')) {
         setSyncError(msg);
+        setCloudSyncState('error');
       }
     } finally {
       setSyncBusy(false);
@@ -369,13 +498,19 @@ export default function App() {
   async function handleManualBackup() {
     if (!firebaseUser?.email || !bundle) return;
     setSyncBusy(true);
+    setCloudSyncState('syncing');
     setSyncError(null);
     try {
+      const snap = buildCloudSnapshotFromBundle(bundle);
+      lastSyncedSigRef.current = JSON.stringify(snap);
+      lastOwnUploadAtRef.current = Date.now();
       await backupBundleToFirestore(firebaseUser.uid, firebaseUser.email, bundle);
-      lastSyncedSigRef.current = JSON.stringify(buildCloudSnapshotFromBundle(bundle));
       setLastCloudSyncAt(new Date().toISOString());
+      setCloudSyncState('synced');
     } catch (err) {
+      lastSyncedSigRef.current = '';
       setSyncError(formatFirebaseClientError(err));
+      setCloudSyncState('error');
     } finally {
       setSyncBusy(false);
     }
@@ -391,9 +526,40 @@ export default function App() {
         setSyncError('No Google Cloud backup snapshot found for this account yet.');
         return;
       }
+      lastSyncedSigRef.current = JSON.stringify(snap);
+      lastOwnUploadAtRef.current = Date.now();
       await apiRequest('/api/cloud/restore', { method: 'POST', body: snap });
       await loadBundle(false);
       setLastCloudSyncAt(new Date().toISOString());
+      setCloudSyncState('synced');
+    } catch (err) {
+      setSyncError(formatFirebaseClientError(err));
+    } finally {
+      setSyncBusy(false);
+    }
+  }
+
+  async function handleRefreshVerification() {
+    setSyncBusy(true);
+    setSyncError(null);
+    try {
+      const verified = await reloadFirebaseVerificationStatus();
+      setFirebaseEmailVerified(verified);
+      if (!verified) {
+        setSyncError('Email verification link has not been clicked yet. Check your inbox (or use Google Sign-In for instant verified sync).');
+      }
+    } catch (err) {
+      setSyncError(formatFirebaseClientError(err));
+    } finally {
+      setSyncBusy(false);
+    }
+  }
+
+  async function handleResendVerification() {
+    setSyncBusy(true);
+    setSyncError(null);
+    try {
+      await resendFirebaseVerificationEmail();
     } catch (err) {
       setSyncError(formatFirebaseClientError(err));
     } finally {
@@ -408,6 +574,8 @@ export default function App() {
     lastSyncedSigRef.current = '';
     autoRecoveredUidRef.current = null;
     setLastCloudSyncAt(null);
+    setCloudSyncState('idle');
+    setFirebaseEmailVerified(false);
     setAuthed(false);
     setBundle(null);
     setProfileMenuOpen(false);
@@ -450,19 +618,33 @@ export default function App() {
       <div className="min-h-screen ambient-canvas astra-grid-bg flex items-center justify-center p-6">
         <div className="max-w-md w-full glass-card rounded-2xl p-6 space-y-4 text-center">
           <h1 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-            Connection issue
+            Temporary server reconnection
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-300">{loadError}</p>
-          <button
-            type="button"
-            onClick={() => {
-              setLoading(true);
-              loadBundle();
-            }}
-            className="min-h-[44px] px-5 py-2 rounded-xl btn-vibrant text-sm font-semibold"
-          >
-            Retry
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                loadBundle(true);
+              }}
+              className="min-h-[44px] px-5 py-2 rounded-xl btn-vibrant text-sm font-semibold"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStoredToken('');
+                setLoadError(null);
+                setAuthed(false);
+                setBundle(null);
+              }}
+              className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-semibold text-slate-700 dark:text-slate-200"
+            >
+              Back to Sign In
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -640,11 +822,23 @@ export default function App() {
               <PWAInstallButton compact />
               {firebaseUser && (
                 <span
-                  title={lastCloudSyncAt ? `Cloud backed up ${lastCloudSyncAt.slice(11, 16)}` : 'Google Cloud Sync active'}
-                  className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
+                  title={lastCloudSyncAt ? `Real-time sync active · Last uploaded ${lastCloudSyncAt.slice(11, 16)}` : 'Real-time Cloud Sync'}
+                  className={`inline-flex items-center gap-1 text-[10px] font-medium ${
+                    firebaseEmailVerified
+                      ? cloudSyncState === 'syncing'
+                        ? 'text-indigo-600 dark:text-indigo-400 animate-pulse'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
                 >
                   <Cloud className="w-3 h-3" aria-hidden="true" />
-                  <span>Cloud</span>
+                  <span>
+                    {!firebaseEmailVerified
+                      ? 'Verify'
+                      : cloudSyncState === 'syncing'
+                        ? 'Syncing…'
+                        : 'Live Sync'}
+                  </span>
                 </span>
               )}
             </div>
@@ -679,9 +873,28 @@ export default function App() {
 
       {/* Mobile Compact Header */}
       <header className="md:hidden sticky top-0 z-30 h-[54px] glass-sidebar border-b px-3 flex items-center justify-between gap-2">
-        <span className="font-display text-base font-extrabold gradient-text">
-          PREPZO
-        </span>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="font-display text-base font-extrabold gradient-text">
+            PREPZO
+          </span>
+          {firebaseUser && (
+            <span
+              title={lastCloudSyncAt ? `Real-time sync active · Last uploaded ${lastCloudSyncAt.slice(11, 16)}` : 'Real-time Cloud Sync'}
+              className={`inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${
+                firebaseEmailVerified
+                  ? cloudSyncState === 'syncing'
+                    ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 animate-pulse'
+                    : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                  : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+              }`}
+            >
+              <Cloud className="w-2.5 h-2.5" aria-hidden="true" />
+              <span className="hidden xs:inline">
+                {!firebaseEmailVerified ? 'Verify' : cloudSyncState === 'syncing' ? 'Sync' : 'Live'}
+              </span>
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-1.5 min-w-0">
           <div className="hidden sm:block">
             <PWAInstallButton compact />
@@ -936,12 +1149,16 @@ export default function App() {
           setProfileModal(null);
         }}
         firebaseEmail={firebaseUser?.email ?? null}
+        firebaseEmailVerified={firebaseEmailVerified}
+        cloudSyncState={cloudSyncState}
         lastCloudSyncAt={lastCloudSyncAt}
         syncBusy={syncBusy}
         syncError={syncError || firebaseConfigIssue}
         onConnectGoogle={handleConnectGoogle}
         onManualBackup={handleManualBackup}
         onManualRestore={handleManualRestore}
+        onRefreshVerification={handleRefreshVerification}
+        onResendVerification={handleResendVerification}
       />
 
       <AstraAiDrawer

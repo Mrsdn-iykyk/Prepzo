@@ -19,15 +19,31 @@ export function usePWAInstall() {
     needRefresh: [needRefresh, setNeedRefresh],
     updateServiceWorker,
   } = useRegisterSW({
+    immediate: !import.meta.env.DEV,
     onRegistered(registration) {
-      if (registration) {
+      if (registration && !import.meta.env.DEV) {
         console.info('PREPZO PWA service worker registered');
       }
     },
     onRegisterError(error) {
-      console.error('PREPZO service worker registration error:', error);
+      if (!import.meta.env.DEV) {
+        console.error('PREPZO service worker registration error:', error);
+      }
     },
   });
+
+  useEffect(() => {
+    if (import.meta.env.DEV && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => {
+          for (const reg of regs) {
+            void reg.unregister();
+          }
+        })
+        .catch(() => {});
+    }
+  }, []);
 
   useEffect(() => {
     const checkInstalled = () => {

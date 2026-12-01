@@ -199,12 +199,24 @@ async function createApp() {
   // Baseline security headers
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
+    // Send origin only on cross-origin requests so HTTP-referrer-restricted Firebase Web API keys work reliably
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  app.get('/firebase-runtime-config.js', (_req, res) => {
+    const runtimeApiKey = (
+      process.env.VITE_FIREBASE_API_KEY ||
+      process.env.FIREBASE_API_KEY ||
+      ''
+    ).trim();
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(`window.__PREPZO_FIREBASE_API_KEY__ = ${JSON.stringify(runtimeApiKey)};`);
   });
 
   const registerSchema = z.object({
@@ -365,7 +377,8 @@ async function createApp() {
       const bundle = store.getUserDashboardBundle(req.authUser!.userId);
       res.json(bundle);
     } catch {
-      res.status(404).json({ error: 'Account not found.' });
+      res.clearCookie(COOKIE_NAME, { path: '/' });
+      res.status(401).json({ error: 'Authentication required.' });
     }
   });
 
@@ -1589,19 +1602,38 @@ async function createApp() {
     }
   });
 
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
   // Vite dev middleware vs production dist
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('sw.js') || filePath.endsWith('.webmanifest') || filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-store');
+          }
+        },
+      })
+    );
+    app.get('*', (req, res) => {
+      // Do not serve index.html for missing static chunks/assets
+      if (req.path.startsWith('/assets/') || /\.[a-z0-9]+$/i.test(req.path)) {
+        res.status(404).send('Asset not found.');
+        return;
+      }
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
+        res.setHeader('Cache-Control', 'no-store');
         res.sendFile(indexHtml);
       } else {
         res.status(404).send('Build not found.');

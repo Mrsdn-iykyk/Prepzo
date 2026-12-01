@@ -82,6 +82,15 @@ function saveOfflineQueue(items: QueuedMutation[]): void {
   }
 }
 
+export class ApiHttpError extends Error {
+  public readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+  }
+}
+
 export async function apiRequest<T = unknown>(
   url: string,
   options: { method?: string; body?: unknown; queueIfOffline?: boolean } = {}
@@ -105,7 +114,7 @@ export async function apiRequest<T = unknown>(
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error((data && data.error) || `Request failed (${res.status})`);
+      throw new ApiHttpError((data && data.error) || `Request failed (${res.status})`, res.status);
     }
     return data as T;
   } catch (err) {

@@ -633,9 +633,9 @@ export function TodayView({
             type="text"
             value={quickAiInput}
             onChange={(e) => setQuickAiInput(e.target.value)}
-            placeholder="Ask AI Guru anything, or tap Ask AI to upload unlimited files & talk with voice…"
+            placeholder="Ask AI Guru, upload files, or talk…"
             aria-label="Ask AI Guru"
-            className="flex-1 min-h-[40px] bg-transparent text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
+            className="flex-1 min-w-0 min-h-[40px] bg-transparent text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
           />
         </div>
         <div className="flex items-center gap-2 shrink-0">

@@ -1,9 +1,13 @@
 import {
+  createUserWithEmailAndPassword,
   deleteUser,
   onAuthStateChanged,
   reauthenticateWithPopup,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type Unsubscribe,
   type User,
 } from 'firebase/auth';
@@ -11,6 +15,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  onSnapshot,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -23,6 +28,7 @@ import {
   googleProvider,
   handleFirestoreError,
   OperationType,
+  reportFirebaseConfigIssue,
 } from './config';
 
 export interface CloudBackupSnapshot {
@@ -123,8 +129,69 @@ export async function signInWithGooglePopup(): Promise<{
     const idToken = await credential.user.getIdToken(true);
     return { user: credential.user, idToken };
   } catch (error) {
+    reportFirebaseConfigIssue(error);
     throw new Error(formatFirebaseClientError(error));
   }
+}
+
+export async function registerWithFirebaseEmail(
+  email: string,
+  password: string,
+  nickname: string,
+): Promise<{
+  user: User;
+  emailVerified: boolean;
+}> {
+  const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  if (nickname.trim()) {
+    await updateProfile(credential.user, { displayName: nickname.trim().slice(0, 60) }).catch(() => {});
+  }
+  if (!credential.user.emailVerified) {
+    await sendEmailVerification(credential.user).catch(() => {});
+  }
+  return { user: credential.user, emailVerified: credential.user.emailVerified };
+}
+
+export async function signInWithFirebaseEmail(
+  email: string,
+  password: string,
+  nicknameFallback?: string,
+): Promise<{
+  user: User;
+  emailVerified: boolean;
+}> {
+  try {
+    const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
+    return { user: credential.user, emailVerified: credential.user.emailVerified };
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code || '';
+    if (code === 'auth/user-not-found' || code === 'auth/invalid-credential') {
+      // If user already authenticated against local PREPZO account, auto-provision Firebase Email user
+      const created = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      if (nicknameFallback?.trim()) {
+        await updateProfile(created.user, { displayName: nicknameFallback.trim().slice(0, 60) }).catch(() => {});
+      }
+      if (!created.user.emailVerified) {
+        await sendEmailVerification(created.user).catch(() => {});
+      }
+      return { user: created.user, emailVerified: created.user.emailVerified };
+    }
+    throw err;
+  }
+}
+
+export async function resendFirebaseVerificationEmail(): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('No signed-in Firebase account found.');
+  }
+  await sendEmailVerification(auth.currentUser);
+}
+
+export async function reloadFirebaseVerificationStatus(): Promise<boolean> {
+  if (!auth.currentUser) return false;
+  await auth.currentUser.reload();
+  await auth.currentUser.getIdToken(true);
+  return auth.currentUser.emailVerified;
 }
 
 export async function signOutFirebase(): Promise<void> {
@@ -168,6 +235,7 @@ export function buildCloudSnapshotFromBundle(bundle: DashboardBundle): CloudBack
       .filter(
         (c) =>
           c.state !== 'not_started' ||
+          c.difficulty !== 'medium' ||
           c.isCompleted ||
           c.lectureOrNcertDone ||
           c.samplePaperDone ||
@@ -175,7 +243,10 @@ export function buildCloudSnapshotFromBundle(bundle: DashboardBundle): CloudBack
           c.studyMode !== null ||
           c.completedTopics.length > 0 ||
           c.totalQuestionsPractised > 0 ||
+          c.pyqQuestionsPractised > 0 ||
           c.textbookDone ||
+          c.lastConceptCheckScore !== null ||
+          c.lastRecallScore !== null ||
           c.lastTestScore !== null ||
           c.checklistCompletedIds.length > 0,
       )
@@ -317,6 +388,48 @@ export async function backupBundleToFirestore(
   }
 }
 
+function extractSnapshotFromFirestoreDoc(data: Record<string, unknown>): CloudBackupSnapshot {
+  return {
+    selectedSubjectIds: Array.isArray(data.selectedSubjectIds)
+      ? (data.selectedSubjectIds as string[])
+      : [],
+    profile: (data.profile as CloudBackupSnapshot['profile']) ?? {
+      nickname: 'Student',
+      mathVariant: 'standard',
+      englishCourse: 'language_literature',
+      bengaliCourse: 'bengali_b',
+      onboardingCompleted: false,
+      totalXp: 0,
+      streakDays: 0,
+      longestStreak: 0,
+      streakFreezes: 0,
+      leaderboardOptIn: true,
+    },
+    exams: Array.isArray(data.exams) ? (data.exams as CloudBackupSnapshot['exams']) : [],
+    availability: Array.isArray(data.availability)
+      ? (data.availability as CloudBackupSnapshot['availability'])
+      : [],
+    chapterProgress: Array.isArray(data.chapterProgress)
+      ? (data.chapterProgress as CloudBackupSnapshot['chapterProgress'])
+      : [],
+    studyGoals: Array.isArray(data.studyGoals)
+      ? (data.studyGoals as CloudBackupSnapshot['studyGoals'])
+      : [],
+    paperScores: Array.isArray(data.paperScores)
+      ? (data.paperScores as CloudBackupSnapshot['paperScores'])
+      : [],
+    mistakes: Array.isArray(data.mistakes)
+      ? (data.mistakes as CloudBackupSnapshot['mistakes'])
+      : [],
+    completedFinalPrepKeys: Array.isArray(data.completedFinalPrepKeys)
+      ? (data.completedFinalPrepKeys as string[])
+      : [],
+    pinnedTasks: Array.isArray(data.pinnedTasks)
+      ? (data.pinnedTasks as CloudBackupSnapshot['pinnedTasks'])
+      : [],
+  };
+}
+
 export async function restoreBackupFromFirestore(
   uid: string,
 ): Promise<CloudBackupSnapshot | null> {
@@ -324,49 +437,28 @@ export async function restoreBackupFromFirestore(
   try {
     const snap = await getDoc(doc(db, 'users', uid, 'private', 'cloudState'));
     if (!snap.exists()) return null;
-    const data = snap.data() as Record<string, unknown>;
-    return {
-      selectedSubjectIds: Array.isArray(data.selectedSubjectIds)
-        ? (data.selectedSubjectIds as string[])
-        : [],
-      profile: (data.profile as CloudBackupSnapshot['profile']) ?? {
-        nickname: 'Student',
-        mathVariant: 'standard',
-        englishCourse: 'language_literature',
-        bengaliCourse: 'bengali_b',
-        onboardingCompleted: false,
-        totalXp: 0,
-        streakDays: 0,
-        longestStreak: 0,
-        streakFreezes: 0,
-        leaderboardOptIn: true,
-      },
-      exams: Array.isArray(data.exams) ? (data.exams as CloudBackupSnapshot['exams']) : [],
-      availability: Array.isArray(data.availability)
-        ? (data.availability as CloudBackupSnapshot['availability'])
-        : [],
-      chapterProgress: Array.isArray(data.chapterProgress)
-        ? (data.chapterProgress as CloudBackupSnapshot['chapterProgress'])
-        : [],
-      studyGoals: Array.isArray(data.studyGoals)
-        ? (data.studyGoals as CloudBackupSnapshot['studyGoals'])
-        : [],
-      paperScores: Array.isArray(data.paperScores)
-        ? (data.paperScores as CloudBackupSnapshot['paperScores'])
-        : [],
-      mistakes: Array.isArray(data.mistakes)
-        ? (data.mistakes as CloudBackupSnapshot['mistakes'])
-        : [],
-      completedFinalPrepKeys: Array.isArray(data.completedFinalPrepKeys)
-        ? (data.completedFinalPrepKeys as string[])
-        : [],
-      pinnedTasks: Array.isArray(data.pinnedTasks)
-        ? (data.pinnedTasks as CloudBackupSnapshot['pinnedTasks'])
-        : [],
-    };
+    return extractSnapshotFromFirestoreDoc(snap.data() as Record<string, unknown>);
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, statePath);
   }
+}
+
+export function subscribeCloudStateRealtime(
+  uid: string,
+  onRemoteSnapshot: (snapshot: CloudBackupSnapshot) => void,
+): Unsubscribe {
+  const statePath = `users/${uid}/private/cloudState`;
+  const stateRef = doc(db, 'users', uid, 'private', 'cloudState');
+  return onSnapshot(
+    stateRef,
+    (snap) => {
+      if (!snap.exists() || snap.metadata.hasPendingWrites) return;
+      onRemoteSnapshot(extractSnapshotFromFirestoreDoc(snap.data() as Record<string, unknown>));
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, statePath);
+    },
+  );
 }
 
 export async function deleteCloudAccountData(uid: string): Promise<void> {

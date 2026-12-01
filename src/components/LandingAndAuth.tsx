@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
   Calendar,
@@ -14,10 +14,20 @@ import {
   Sparkles,
   Sun,
 } from 'lucide-react';
-import { apiRequest, setStoredToken } from '../lib/api';
+import { apiRequest, setStoredPreference, setStoredToken } from '../lib/api';
 import type { ThemeMode } from '../lib/theme';
 import { validateAuthPasswords } from '../engine/authValidation';
-import { restoreBackupFromFirestore, signInWithGooglePopup } from '../firebase/cloudSync';
+import {
+  clearFirebaseConfigIssue,
+  isFirebaseEmailProviderDisabledError,
+  subscribeFirebaseConfigIssue,
+} from '../firebase/config';
+import {
+  registerWithFirebaseEmail,
+  restoreBackupFromFirestore,
+  signInWithFirebaseEmail,
+  signInWithGooglePopup,
+} from '../firebase/cloudSync';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 import { MathText } from './MathText';
 
@@ -42,6 +52,11 @@ export function LandingAndAuth({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const [firebaseIssue, setFirebaseIssue] = useState<string | null>(null);
+
+  useEffect(() => {
+    return subscribeFirebaseConfigIssue(setFirebaseIssue);
+  }, []);
 
   // Register & auth state
   const [nickname, setNickname] = useState('');
@@ -108,6 +123,7 @@ export function LandingAndAuth({
     setInfoMessage(null);
     try {
       const { user, idToken } = await signInWithGooglePopup();
+      clearFirebaseConfigIssue();
       const res = await apiRequest<{ token: string; isNewUser: boolean }>('/api/auth/firebase', {
         method: 'POST',
         body: { idToken, nickname: user.displayName || undefined },
@@ -143,6 +159,15 @@ export function LandingAndAuth({
         body: { email, password },
       });
       setStoredToken(res.token);
+      try {
+        await signInWithFirebaseEmail(email, password);
+        clearFirebaseConfigIssue();
+        setStoredPreference('fb_email_provider_disabled', null);
+      } catch (fbErr) {
+        if (isFirebaseEmailProviderDisabledError(fbErr)) {
+          setStoredPreference('fb_email_provider_disabled', '1');
+        }
+      }
       onAuthenticated();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Invalid email or password.');
@@ -179,6 +204,15 @@ export function LandingAndAuth({
         },
       });
       setStoredToken(res.token);
+      try {
+        await registerWithFirebaseEmail(email, password, nickname);
+        clearFirebaseConfigIssue();
+        setStoredPreference('fb_email_provider_disabled', null);
+      } catch (fbErr) {
+        if (isFirebaseEmailProviderDisabledError(fbErr)) {
+          setStoredPreference('fb_email_provider_disabled', '1');
+        }
+      }
       onAuthenticated();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not complete registration.');
@@ -293,9 +327,18 @@ export function LandingAndAuth({
             {error && (
               <div
                 role="alert"
-                className="mt-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-sm text-rose-700 dark:text-rose-300"
+                className="mt-4 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs sm:text-sm text-rose-700 dark:text-rose-300 leading-relaxed"
               >
                 {error}
+              </div>
+            )}
+
+            {firebaseIssue && !error && (
+              <div
+                role="status"
+                className="mt-4 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 leading-relaxed"
+              >
+                {firebaseIssue}
               </div>
             )}
 
@@ -321,7 +364,7 @@ export function LandingAndAuth({
                 </button>
                 <div className="relative flex items-center justify-center text-[11px] text-slate-400">
                   <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-                  <span className="px-2.5 uppercase tracking-wider">or use email</span>
+                  <span className="px-2.5 uppercase tracking-wider">or use email (direct Firebase &amp; live sync)</span>
                   <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
                 </div>
               </div>
@@ -497,8 +540,9 @@ export function LandingAndAuth({
                   />
                   <span className="text-xs leading-relaxed text-slate-700 dark:text-slate-300">
                     I confirm my parent or guardian has reviewed notice{' '}
-                    <span className="font-mono">DPDP-R0-2026.11</span> and consents to storing my
-                    study schedule, practice logs, and mistakes with zero ads or tracking.
+                    <span className="font-mono">DPDP-R0-2026.11</span> and gives one-time consent
+                    to register with Firebase and sync my chapters, study schedule, practice logs,
+                    and mistakes in real time with zero ads or tracking.
                   </span>
                 </label>
 

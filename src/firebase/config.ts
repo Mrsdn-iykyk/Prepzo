@@ -3,6 +3,16 @@ import { getAuth, GoogleAuthProvider, signOut } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import rawFirebaseConfig from '../../firebase-applet-config.json';
 
+const windowRuntimeApiKey =
+  typeof window !== 'undefined' &&
+  typeof (window as unknown as { __PREPZO_FIREBASE_API_KEY__?: unknown })
+    .__PREPZO_FIREBASE_API_KEY__ === 'string'
+    ? String(
+        (window as unknown as { __PREPZO_FIREBASE_API_KEY__: string })
+          .__PREPZO_FIREBASE_API_KEY__
+      ).trim()
+    : '';
+
 const envApiKey =
   typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_API_KEY
     ? String(import.meta.env.VITE_FIREBASE_API_KEY).trim()
@@ -10,7 +20,7 @@ const envApiKey =
 
 const effectiveFirebaseConfig = {
   ...rawFirebaseConfig,
-  apiKey: envApiKey || rawFirebaseConfig.apiKey,
+  apiKey: windowRuntimeApiKey || envApiKey || rawFirebaseConfig.apiKey,
 };
 
 const app = initializeApp(effectiveFirebaseConfig);
@@ -51,11 +61,50 @@ export function isFirebaseApiKeyError(error: unknown): boolean {
   );
 }
 
+export function reportFirebaseConfigIssue(error: unknown): void {
+  if (isFirebaseApiKeyError(error)) {
+    setFirebaseConfigIssue(formatFirebaseClientError(error));
+  }
+}
+
+export function clearFirebaseConfigIssue(): void {
+  setFirebaseConfigIssue(null);
+}
+
+export function isFirebaseEmailProviderDisabledError(error: unknown): boolean {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  const code = (error as { code?: string } | null)?.code || '';
+  const lower = `${code} ${raw}`.toLowerCase();
+  return (
+    lower.includes('operation-not-allowed') ||
+    lower.includes('password_login_disabled') ||
+    lower.includes('admin-restricted-operation')
+  );
+}
+
 export function formatFirebaseClientError(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error ?? '');
   const lower = raw.toLowerCase();
+  if (
+    lower.includes('requests-from-referer') ||
+    lower.includes('api_key_http_referrer_blocked') ||
+    lower.includes('http referrer') ||
+    lower.includes('referer-blocked')
+  ) {
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? `${window.location.origin}/*`
+        : 'this app origin';
+    return `Google Cloud Sync API key blocked requests from ${origin}. Add ${origin} to your Web API key HTTP referrers in Google Cloud Console → Credentials.`;
+  }
   if (isFirebaseApiKeyError(error)) {
-    return 'Firebase Web API key is expired or deleted. Create a new HTTP-referrer-restricted Web API key in Google Cloud Console for this project and set VITE_FIREBASE_API_KEY (or update firebase-applet-config.json).';
+    return `Google Cloud Sync needs a valid Web API key for Firebase project "${effectiveFirebaseConfig.projectId}". Add it in AI Studio Settings → Secrets as VITE_FIREBASE_API_KEY and reload. You can still use Email Registration & Sign In right now.`;
+  }
+  if (isFirebaseEmailProviderDisabledError(error)) {
+    return 'Email/Password sign-in is not yet enabled in Firebase Console → Authentication → Sign-in method.';
+  }
+  if (lower.includes('email-already-in-use')) {
+    return 'This email already has a Firebase Cloud account. Sign in to sync your study progress.';
   }
   if (lower.includes('popup-blocked')) {
     return 'Google sign-in popup was blocked by your browser. Please allow popups for this site and try again.';
@@ -65,6 +114,12 @@ export function formatFirebaseClientError(error: unknown): string {
   }
   if (lower.includes('requires-recent-login')) {
     return 'Please confirm your Google sign-in again to complete account deletion.';
+  }
+  if (lower.includes('quota exceeded')) {
+    return 'Cloud Firestore daily free-tier quota was reached. Your study data remains safely saved locally and cloud backup will resume when quota resets.';
+  }
+  if (lower.includes('network-request-failed')) {
+    return 'Could not reach Google Authentication servers. Please check your internet connection and try again.';
   }
   return raw || 'Google Cloud sync error.';
 }

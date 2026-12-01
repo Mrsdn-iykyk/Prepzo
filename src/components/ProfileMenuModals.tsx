@@ -13,7 +13,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { apiRequest, clearAllLocalAppStorage } from '../lib/api';
+import { apiRequest, clearAllLocalAppStorage, getStoredPreference } from '../lib/api';
 import type { ThemeMode } from '../lib/theme';
 import type { DashboardBundle, ProfileModalTab } from '../types/app';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
@@ -33,12 +33,16 @@ interface ProfileMenuModalsProps {
   onRefresh: () => Promise<void>;
   onAccountDeleted: () => void;
   firebaseEmail?: string | null;
+  firebaseEmailVerified?: boolean;
+  cloudSyncState?: 'idle' | 'syncing' | 'synced' | 'error';
   lastCloudSyncAt?: string | null;
   syncBusy?: boolean;
   syncError?: string | null;
   onConnectGoogle?: () => Promise<void>;
   onManualBackup?: () => Promise<void>;
   onManualRestore?: () => Promise<void>;
+  onRefreshVerification?: () => Promise<void>;
+  onResendVerification?: () => Promise<void>;
 }
 
 const SAMPLE_IMPORT_JSON = JSON.stringify(
@@ -82,12 +86,16 @@ export function ProfileMenuModals({
   onRefresh,
   onAccountDeleted,
   firebaseEmail = null,
+  firebaseEmailVerified = false,
+  cloudSyncState = 'idle',
   lastCloudSyncAt = null,
   syncBusy = false,
   syncError = null,
   onConnectGoogle,
   onManualBackup,
   onManualRestore,
+  onRefreshVerification,
+  onResendVerification,
 }: ProfileMenuModalsProps) {
   const [exams, setExams] = useState(
     bundle.exams.map((e) => ({
@@ -249,7 +257,7 @@ export function ProfileMenuModals({
     setErr(null);
     try {
       const fbUser = auth.currentUser;
-      if (fbUser) {
+      if (fbUser && fbUser.emailVerified) {
         try {
           await deleteCloudAccountData(fbUser.uid);
         } catch (cloudErr) {
@@ -654,16 +662,24 @@ export function ProfileMenuModals({
                 <div>
                   <div className="text-sm font-semibold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
                     <Cloud className="w-4 h-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
-                    <span>Google Cloud Backup &amp; Cross-Device Restore</span>
+                    <span>Real-Time Cloud Sync &amp; Cross-Device Backup</span>
                   </div>
                   <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                    {firebaseEmail
-                      ? `Synced with Google account (${firebaseEmail}). Your syllabus, XP, streak, and mistakes survive app uninstall or switching phones.`
-                      : 'Connect your Google account so your study plan, XP, streaks, and mistakes automatically back up to Google Cloud Firestore.'}
+                    {firebaseEmail && firebaseEmailVerified
+                      ? `Live real-time upload active (${firebaseEmail}). Every chapter completion, topic toggle, XP gain, and mistake uploads automatically without needing manual backups.`
+                      : firebaseEmail && !firebaseEmailVerified
+                        ? `Firebase account linked (${firebaseEmail}). Click the verification link sent to your inbox so Firestore security rules allow real-time cloud uploads—or use Google Sign-In for instant verified sync.`
+                        : getStoredPreference('fb_email_provider_disabled') === '1'
+                          ? 'Your study data saves automatically on this server in real time. To enable automatic email-based Firebase Cloud Sync as well, turn on Email/Password in Firebase Console → Authentication → Sign-in method (or connect Google below).'
+                          : 'Connect Google or sign in with a verified email account so your chapter progress, XP, streaks, and mistakes upload to Google Cloud Firestore in real time.'}
                   </p>
-                  {lastCloudSyncAt && (
+                  {firebaseEmail && firebaseEmailVerified && (
                     <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium mt-1">
-                      Last backed up at {new Date(lastCloudSyncAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      {cloudSyncState === 'syncing'
+                        ? 'Uploading latest chapter & study changes in real time…'
+                        : lastCloudSyncAt
+                          ? `Real-time sync active · Last uploaded at ${new Date(lastCloudSyncAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                          : 'Real-time sync connected and ready.'}
                     </p>
                   )}
                   {syncError && (
@@ -682,6 +698,35 @@ export function ProfileMenuModals({
                     <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{syncBusy ? 'Connecting…' : 'Connect Google for Cloud Sync'}</span>
                   </button>
+                ) : !firebaseEmailVerified ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={syncBusy}
+                      onClick={() => onRefreshVerification?.()}
+                      className="min-h-[42px] px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{syncBusy ? 'Checking…' : "I've verified — activate live sync"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={syncBusy}
+                      onClick={() => onResendVerification?.()}
+                      className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      <span>Resend verification email</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={syncBusy}
+                      onClick={() => onConnectGoogle?.()}
+                      className="min-h-[42px] px-3.5 py-2 rounded-xl border border-indigo-500/40 text-indigo-600 dark:text-indigo-400 text-xs font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Use Google instead</span>
+                    </button>
+                  </>
                 ) : (
                   <>
                     <button
