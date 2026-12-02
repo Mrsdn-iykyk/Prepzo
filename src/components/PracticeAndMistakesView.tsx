@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { MISTAKE_CONFIG } from '../engine/config';
 import type { Difficulty, MistakeCategory } from '../engine/types';
-import { apiRequest } from '../lib/api';
+import { apiRequest, getStoredPreference, setStoredPreference } from '../lib/api';
 import { processUploadedImageFile } from '../lib/imageUpload';
 import type { DashboardBundle, MistakeDTO } from '../types/app';
 import { RichMathText } from './MathText';
@@ -24,7 +24,13 @@ interface PracticeAndMistakesViewProps {
 }
 
 export function PracticeAndMistakesView({ bundle, onRefresh }: PracticeAndMistakesViewProps) {
-  const [tab, setTab] = useState<'practice' | 'mistakes'>('mistakes');
+  const [tab, setTabState] = useState<'practice' | 'mistakes'>(() =>
+    getStoredPreference('practice_tab', 'mistakes') === 'practice' ? 'practice' : 'mistakes'
+  );
+  const setTab = (next: 'practice' | 'mistakes') => {
+    setTabState(next);
+    setStoredPreference('practice_tab', next);
+  };
 
   // External practice logger state
   const [subjectId, setSubjectId] = useState(bundle.subjects[0]?.id || 'subj-math');

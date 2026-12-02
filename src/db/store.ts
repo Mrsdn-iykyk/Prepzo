@@ -27,6 +27,7 @@ import {
   type XpSource,
 } from '../engine/gamification';
 import { ENGINE_VERSION } from '../engine/config';
+import { computeFocusElapsedSeconds } from '../engine/timerUtils';
 import type {
   AvailabilityDayRule,
   ChapterProgressSnapshot,
@@ -139,12 +140,45 @@ export class PrepzoStore {
         `INSERT OR IGNORE INTO revision_states (user_id, chapter_id, current_step, interval_days, next_due_date)
          VALUES (?, ?, 0, 1, ?)`
       );
+      const examBackfillStmt = tx(
+        `INSERT OR IGNORE INTO exams (id, user_id, subject_id, subject_name, exam_date, target_score, is_sample_seeded, source_note, updated_at)
+         SELECT ?, ?, ?, ?, ?, 100, 1, ?, ?
+         WHERE NOT EXISTS (SELECT 1 FROM exams WHERE user_id = ? AND subject_id = ?)`
+      );
+      const welcomeBackfillCheck = this.db.prepare(
+        `SELECT 1 FROM notifications WHERE user_id = ? AND type = 'welcome_guide' LIMIT 1`
+      );
+      const welcomeInsertStmt = tx(
+        `INSERT INTO notifications (id, user_id, type, title, body, is_read, created_at)
+         VALUES (?, ?, 'welcome_guide', ?, ?, 0, ?)`
+      );
       for (const u of existingUsers) {
         for (const s of SAMPLE_SUBJECTS) {
+          examBackfillStmt.run(
+            crypto.randomUUID(),
+            u.id,
+            s.id,
+            s.name,
+            s.defaultExamDate,
+            'Pre-filled 2027 CBSE date sheet (verify against cbse.gov.in)',
+            nowIso,
+            u.id,
+            s.id
+          );
           for (const ch of s.chapters) {
             progStmt.run(u.id, ch.id, nowIso);
             revStmt.run(u.id, ch.id, addDaysToDateString(today, 3));
           }
+        }
+        const hasGuide = welcomeBackfillCheck.get(u.id);
+        if (!hasGuide) {
+          welcomeInsertStmt.run(
+            crypto.randomUUID(),
+            u.id,
+            'Welcome to PREPZO — Features & How-To Guide',
+            'Explore AI Guru (unlimited image/PDF uploads & two-way voice tuition), Optional CBSE Subjects (IT 402, AI 417, Sanskrit 122, Hindi A/B, Computer 165, Agriculture 408), Master Focus cockpit with background alerts, and real-time Cloud Sync. Tap "Open App Guide" anytime.',
+            nowIso
+          );
         }
       }
 
@@ -681,6 +715,12 @@ export class PrepzoStore {
       this.db
         .prepare(
           `INSERT INTO notifications (id, user_id, type, title, body, is_read, created_at)
+           VALUES (?, ?, 'welcome_guide', 'Welcome to PREPZO — Features & How-To Guide', 'Explore AI Guru (unlimited image/PDF uploads & two-way voice tuition), Optional CBSE Subjects (IT 402, AI 417, Sanskrit 122, Hindi A/B, Computer 165, Agriculture 408), Master Focus cockpit with background alerts, and real-time Cloud Sync. Tap "Open App Guide" anytime.', 0, ?)`
+        )
+        .run(crypto.randomUUID(), userId, nowIso);
+      this.db
+        .prepare(
+          `INSERT INTO notifications (id, user_id, type, title, body, is_read, created_at)
            VALUES (?, ?, 'exam_reminder', 'Verify your 2027 CBSE date sheet', 'Pre-filled exam dates are sample estimates. Confirm against cbse.gov.in in Exams.', 0, ?)`
         )
         .run(crypto.randomUUID(), userId, nowIso);
@@ -920,6 +960,8 @@ export class PrepzoStore {
         totalQuestionsPractised?: number;
         pyqQuestionsPractised?: number;
         checklistCompletedIds?: string[];
+        studiedMinutes?: number;
+        focusSessionsCount?: number;
       }>;
       studyGoals?: Array<{
         subjectId: string | null;
@@ -963,6 +1005,17 @@ export class PrepzoStore {
         actualMinutes?: number;
         status: string;
         isPinned?: boolean;
+      }>;
+      focusHistory?: Array<{
+        subjectId: string;
+        chapterId: string;
+        title: string;
+        mode?: string;
+        targetMinutes: number;
+        actualMinutes: number;
+        status?: string;
+        startedAt: string;
+        endedAt?: string | null;
       }>;
     }
   ) {
@@ -1061,8 +1114,8 @@ export class PrepzoStore {
               `INSERT OR REPLACE INTO chapter_progress
                 (user_id, chapter_id, state, difficulty, completed_topics_json, textbook_done, entry_path, study_mode,
                  lecture_or_ncert_done, sample_paper_done, is_completed, last_concept_check_score, last_recall_score, last_test_score,
-                 total_questions_practised, pyq_questions_practised, checklist_json, learning_started_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT learning_started_at FROM chapter_progress WHERE user_id = ? AND chapter_id = ?), ?), ?)`
+                 total_questions_practised, pyq_questions_practised, checklist_json, studied_minutes, focus_sessions_count, learning_started_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT learning_started_at FROM chapter_progress WHERE user_id = ? AND chapter_id = ?), ?), ?)`
             )
             .run(
               userId,
@@ -1082,6 +1135,8 @@ export class PrepzoStore {
               cp.totalQuestionsPractised ?? 0,
               cp.pyqQuestionsPractised ?? 0,
               JSON.stringify(cp.checklistCompletedIds ?? []),
+              Math.max(0, Math.round(cp.studiedMinutes ?? 0)),
+              Math.max(0, Math.round(cp.focusSessionsCount ?? 0)),
               userId,
               cp.chapterId,
               cp.state && cp.state !== 'not_started' ? nowIso : null,
@@ -1229,6 +1284,38 @@ export class PrepzoStore {
               safeStatus === 'done' || safeStatus === 'partly_done' ? nowIso : null,
               ENGINE_VERSION,
               nowIso
+            );
+        }
+      }
+
+      if (snapshot.focusHistory && snapshot.focusHistory.length > 0) {
+        this.db
+          .prepare("DELETE FROM focus_sessions WHERE user_id = ? AND status = 'completed'")
+          .run(userId);
+        for (const fh of snapshot.focusHistory.slice(0, 30)) {
+          const chExists = this.db
+            .prepare('SELECT id FROM chapters WHERE id = ? AND subject_id = ?')
+            .get(fh.chapterId, fh.subjectId);
+          if (!chExists) continue;
+          const safeMode =
+            fh.mode === 'pomodoro' || fh.mode === 'sprint' ? fh.mode : 'deep';
+          this.db
+            .prepare(
+              `INSERT INTO focus_sessions
+                (id, user_id, subject_id, chapter_id, title, mode, target_minutes, actual_minutes, status, started_at, paused_at, paused_seconds, distraction_count, ended_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, NULL, 0, 0, ?)`
+            )
+            .run(
+              crypto.randomUUID(),
+              userId,
+              fh.subjectId,
+              fh.chapterId,
+              (fh.title || 'Master Focus').slice(0, 160),
+              safeMode,
+              Math.max(10, Math.min(180, Math.round(fh.targetMinutes || 45))),
+              Math.max(1, Math.min(240, Math.round(fh.actualMinutes || 25))),
+              fh.startedAt || nowIso,
+              fh.endedAt ?? fh.startedAt ?? nowIso
             );
         }
       }
@@ -1442,6 +1529,8 @@ export class PrepzoStore {
         topics: string[];
         completedTopics: string[];
         isCompleted: boolean;
+        studiedMinutes: number;
+        focusSessionsCount: number;
         revision: {
           currentStep: number;
           intervalDays: number;
@@ -1533,6 +1622,8 @@ export class PrepzoStore {
           lectureOrNcertDone: prog ? Number(prog.lecture_or_ncert_done) === 1 : false,
           samplePaperDone: prog ? Number(prog.sample_paper_done) === 1 : false,
           isCompleted: (prog ? Number(prog.is_completed ?? 0) === 1 : false) || snap.state === 'mastered',
+          studiedMinutes: prog ? Number(prog.studied_minutes ?? 0) : 0,
+          focusSessionsCount: prog ? Number(prog.focus_sessions_count ?? 0) : 0,
           subjectName: subj.name,
           chapterNumber: ch.chapterNumber,
           assessmentScope: ch.assessmentScope,
@@ -1723,6 +1814,7 @@ export class PrepzoStore {
         boardCode: String(profile.board_code),
         timezone: String(profile.timezone),
         age: Number(profile.age),
+        school: String(profile.school ?? ''),
         mathVariant: String(profile.math_variant),
         englishCourse: String(profile.english_course),
         bengaliCourse: String(profile.bengali_course),
@@ -1853,10 +1945,16 @@ export class PrepzoStore {
             chapterId: String(activeFocusRow.chapter_id),
             chapterTitle: String(activeFocusRow.chapter_title),
             title: String(activeFocusRow.title),
+            mode: (activeFocusRow.mode === 'pomodoro' || activeFocusRow.mode === 'sprint'
+              ? activeFocusRow.mode
+              : 'deep') as 'deep' | 'pomodoro' | 'sprint',
             targetMinutes: Number(activeFocusRow.target_minutes),
             actualMinutes: Number(activeFocusRow.actual_minutes),
             status: String(activeFocusRow.status) as 'active' | 'completed' | 'aborted',
             startedAt: String(activeFocusRow.started_at),
+            pausedAt: activeFocusRow.paused_at ? String(activeFocusRow.paused_at) : null,
+            pausedSeconds: Number(activeFocusRow.paused_seconds ?? 0),
+            distractionCount: Number(activeFocusRow.distraction_count ?? 0),
             endedAt: activeFocusRow.ended_at ? String(activeFocusRow.ended_at) : null,
           }
         : null,
@@ -1867,10 +1965,16 @@ export class PrepzoStore {
         chapterId: String(f.chapter_id),
         chapterTitle: String(f.chapter_title),
         title: String(f.title),
+        mode: (f.mode === 'pomodoro' || f.mode === 'sprint'
+          ? f.mode
+          : 'deep') as 'deep' | 'pomodoro' | 'sprint',
         targetMinutes: Number(f.target_minutes),
         actualMinutes: Number(f.actual_minutes),
         status: String(f.status) as 'active' | 'completed' | 'aborted',
         startedAt: String(f.started_at),
+        pausedAt: f.paused_at ? String(f.paused_at) : null,
+        pausedSeconds: Number(f.paused_seconds ?? 0),
+        distractionCount: Number(f.distraction_count ?? 0),
         endedAt: f.ended_at ? String(f.ended_at) : null,
       })),
       competition,
@@ -2318,8 +2422,8 @@ export class PrepzoStore {
 
   public startOrStopTimer(userId: string, taskId: string, action: 'start' | 'stop', elapsedSeconds = 0) {
     const task = this.db
-      .prepare('SELECT id FROM study_tasks WHERE id = ? AND user_id = ?')
-      .get(taskId, userId);
+      .prepare('SELECT id, chapter_id FROM study_tasks WHERE id = ? AND user_id = ?')
+      .get(taskId, userId) as { id: string; chapter_id: string | null } | undefined;
     if (!task) return null;
 
     const nowIso = new Date().toISOString();
@@ -2343,6 +2447,14 @@ export class PrepzoStore {
       this.db
         .prepare('UPDATE study_tasks SET actual_minutes = actual_minutes + ?, updated_at = ? WHERE id = ? AND user_id = ?')
         .run(mins, nowIso, taskId, userId);
+      if (task.chapter_id) {
+        this.db
+          .prepare(
+            `UPDATE chapter_progress SET studied_minutes = COALESCE(studied_minutes, 0) + ?, updated_at = ?
+             WHERE user_id = ? AND chapter_id = ?`
+          )
+          .run(mins, nowIso, userId, task.chapter_id);
+      }
       return { stopped: true, addedMinutes: mins };
     }
   }
@@ -3005,6 +3117,9 @@ export class PrepzoStore {
       profile?: {
         nickname?: string;
         avatarColor?: string;
+        age?: number;
+        classLevel?: string;
+        school?: string;
         mathVariant?: string;
         englishCourse?: string;
         bengaliCourse?: string;
@@ -3064,11 +3179,24 @@ export class PrepzoStore {
 
       if (input.profile) {
         const p = input.profile;
+        const nextAge =
+          typeof p.age === 'number' && Number.isFinite(p.age)
+            ? Math.max(10, Math.min(25, Math.round(p.age)))
+            : null;
+        const nextClassLevel =
+          typeof p.classLevel === 'string' && p.classLevel.trim().length > 0
+            ? p.classLevel.trim().slice(0, 30)
+            : null;
+        const nextSchool =
+          typeof p.school === 'string' ? p.school.trim().slice(0, 120) : null;
         this.db
           .prepare(
             `UPDATE profiles SET
               nickname = COALESCE(?, nickname),
               avatar_color = COALESCE(?, avatar_color),
+              age = COALESCE(?, age),
+              class_level = COALESCE(?, class_level),
+              school = COALESCE(?, school),
               math_variant = COALESCE(?, math_variant),
               english_course = COALESCE(?, english_course),
               bengali_course = COALESCE(?, bengali_course),
@@ -3077,8 +3205,11 @@ export class PrepzoStore {
              WHERE user_id = ?`
           )
           .run(
-            p.nickname ?? null,
+            p.nickname ? p.nickname.trim().slice(0, 60) : null,
             p.avatarColor ?? null,
+            nextAge,
+            nextClassLevel,
+            nextSchool,
             p.mathVariant ?? null,
             p.englishCourse ?? null,
             p.bengaliCourse ?? null,
@@ -3417,15 +3548,16 @@ export class PrepzoStore {
       lectureOrNcertDone?: boolean;
       samplePaperDone?: boolean;
       markCompleted?: boolean;
+      studiedMinutesToAdd?: number;
     }
   ) {
     const ch = this.db
       .prepare(
-        `SELECT c.id, c.title, c.topics_json, s.name as subject_name
+        `SELECT c.id, c.title, c.subject_id, c.topics_json, s.name as subject_name
          FROM chapters c JOIN subjects s ON s.id = c.subject_id
          WHERE c.id = ?`
       )
-      .get(chapterId) as { id: string; title: string; topics_json: string; subject_name: string } | undefined;
+      .get(chapterId) as { id: string; title: string; subject_id: string; topics_json: string; subject_name: string } | undefined;
     if (!ch) throw new Error('Chapter not found');
 
     const nowIso = new Date().toISOString();
@@ -3463,15 +3595,23 @@ export class PrepzoStore {
     const nextState =
       nextCompleted === 1 && prevState === 'not_started'
         ? 'learning'
-        : prevState === 'not_started'
+        : prevState === 'not_started' && (input.studiedMinutesToAdd ?? 0) > 0
           ? 'learning'
-          : prevState;
+          : prevState === 'not_started' && (input.entryPath || input.studyMode || input.lectureOrNcertDone)
+            ? 'learning'
+            : prevState;
 
     const allTopics: string[] = JSON.parse(String(ch.topics_json || '[]'));
     const nextTopicsJson =
       input.markCompleted === true && allTopics.length > 0
         ? JSON.stringify(allTopics)
         : String(prog.completed_topics_json ?? '[]');
+
+    const addedMinutes =
+      typeof input.studiedMinutesToAdd === 'number' && input.studiedMinutesToAdd > 0
+        ? Math.min(600, Math.round(input.studiedMinutesToAdd))
+        : 0;
+    const nextStudiedMinutes = Number(prog.studied_minutes ?? 0) + addedMinutes;
 
     this.db
       .prepare(
@@ -3485,6 +3625,7 @@ export class PrepzoStore {
           is_completed = ?,
           completed_topics_json = ?,
           textbook_done = ?,
+          studied_minutes = ?,
           updated_at = ?
          WHERE user_id = ? AND chapter_id = ?`
       )
@@ -3498,10 +3639,32 @@ export class PrepzoStore {
         nextCompleted,
         nextTopicsJson,
         nextTextbook,
+        nextStudiedMinutes,
         nowIso,
         userId,
         chapterId
       );
+
+    if (addedMinutes > 0) {
+      const hoursAdded = Number((addedMinutes / 60).toFixed(2));
+      const matchingGoals = this.db
+        .prepare(
+          `SELECT id, completed_hours, target_hours FROM study_goals
+           WHERE user_id = ? AND status = 'active'
+           AND (chapter_id = ? OR subject_id = ? OR subject_id IS NULL)`
+        )
+        .all(userId, ch.id, ch.subject_id) as Array<{
+          id: string;
+          completed_hours: number;
+          target_hours: number;
+        }>;
+      for (const g of matchingGoals) {
+        const nextHrs = Number((g.completed_hours + hoursAdded).toFixed(2));
+        this.db
+          .prepare('UPDATE study_goals SET completed_hours = ?, status = ? WHERE id = ? AND user_id = ?')
+          .run(nextHrs, nextHrs >= g.target_hours ? 'completed' : 'active', g.id, userId);
+      }
+    }
 
     // Log pseudonymous peer activity if user started or updated roadmap and opted into leaderboard
     const profile = this.db
@@ -3875,7 +4038,13 @@ export class PrepzoStore {
 
   public startFocusSession(
     userId: string,
-    input: { subjectId: string; chapterId: string; title?: string; targetMinutes: number }
+    input: {
+      subjectId: string;
+      chapterId: string;
+      title?: string;
+      targetMinutes: number;
+      mode?: 'deep' | 'pomodoro' | 'sprint';
+    }
   ) {
     const ch = this.db
       .prepare(
@@ -3890,7 +4059,10 @@ export class PrepzoStore {
 
     const nowIso = new Date().toISOString();
     const targetMinutes = Math.max(10, Math.min(180, Math.round(input.targetMinutes)));
-    const sessionTitle = input.title?.trim() || `Deep Focus · ${ch.title}`;
+    const mode = input.mode === 'pomodoro' || input.mode === 'sprint' ? input.mode : 'deep';
+    const modePrefix =
+      mode === 'pomodoro' ? 'Pomodoro Focus' : mode === 'sprint' ? 'Exam Sprint' : 'Deep Focus';
+    const sessionTitle = input.title?.trim() || `${modePrefix} · ${ch.title}`;
 
     // Close any prior active focus session cleanly
     this.db
@@ -3903,10 +4075,11 @@ export class PrepzoStore {
     const id = crypto.randomUUID();
     this.db
       .prepare(
-        `INSERT INTO focus_sessions (id, user_id, subject_id, chapter_id, title, target_minutes, actual_minutes, status, started_at)
-         VALUES (?, ?, ?, ?, ?, ?, 0, 'active', ?)`
+        `INSERT INTO focus_sessions
+          (id, user_id, subject_id, chapter_id, title, mode, target_minutes, actual_minutes, status, started_at, paused_at, paused_seconds, distraction_count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'active', ?, NULL, 0, 0)`
       )
-      .run(id, userId, ch.subject_id, ch.id, sessionTitle, targetMinutes, nowIso);
+      .run(id, userId, ch.subject_id, ch.id, sessionTitle, mode, targetMinutes, nowIso);
 
     // Move chapter out of not_started when bound focus begins
     this.db
@@ -3926,17 +4099,85 @@ export class PrepzoStore {
       chapterId: ch.id,
       chapterTitle: ch.title,
       title: sessionTitle,
+      mode,
       targetMinutes,
       actualMinutes: 0,
       status: 'active' as const,
       startedAt: nowIso,
+      pausedAt: null,
+      pausedSeconds: 0,
+      distractionCount: 0,
       endedAt: null,
     };
   }
 
+  public pauseOrResumeFocusSession(
+    userId: string,
+    sessionId: string,
+    action: 'pause' | 'resume'
+  ) {
+    const row = this.db
+      .prepare(
+        `SELECT f.*, s.name as subject_name, c.title as chapter_title
+         FROM focus_sessions f
+         JOIN subjects s ON s.id = f.subject_id
+         JOIN chapters c ON c.id = f.chapter_id
+         WHERE f.id = ? AND f.user_id = ? AND f.status = 'active'`
+      )
+      .get(sessionId, userId) as Record<string, unknown> | undefined;
+    if (!row) throw new Error('Active focus session not found.');
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    let pausedAt = row.paused_at ? String(row.paused_at) : null;
+    let pausedSeconds = Number(row.paused_seconds ?? 0);
+
+    if (action === 'pause' && !pausedAt) {
+      pausedAt = nowIso;
+    } else if (action === 'resume' && pausedAt) {
+      const pauseDelta = Math.max(0, Math.round((nowMs - Date.parse(pausedAt)) / 1000));
+      pausedSeconds += pauseDelta;
+      pausedAt = null;
+    }
+
+    this.db
+      .prepare('UPDATE focus_sessions SET paused_at = ?, paused_seconds = ? WHERE id = ? AND user_id = ?')
+      .run(pausedAt, pausedSeconds, sessionId, userId);
+
+    return {
+      id: String(row.id),
+      subjectId: String(row.subject_id),
+      subjectName: String(row.subject_name),
+      chapterId: String(row.chapter_id),
+      chapterTitle: String(row.chapter_title),
+      title: String(row.title),
+      mode: (row.mode === 'pomodoro' || row.mode === 'sprint' ? row.mode : 'deep') as 'deep' | 'pomodoro' | 'sprint',
+      targetMinutes: Number(row.target_minutes),
+      actualMinutes: Number(row.actual_minutes),
+      status: 'active' as const,
+      startedAt: String(row.started_at),
+      pausedAt,
+      pausedSeconds,
+      distractionCount: Number(row.distraction_count ?? 0),
+      endedAt: null,
+    };
+  }
+
+  public recordFocusDistraction(userId: string, sessionId: string): { distractionCount: number } {
+    const row = this.db
+      .prepare("SELECT id, distraction_count FROM focus_sessions WHERE id = ? AND user_id = ? AND status = 'active'")
+      .get(sessionId, userId) as { id: string; distraction_count: number } | undefined;
+    if (!row) return { distractionCount: 0 };
+    const next = Number(row.distraction_count ?? 0) + 1;
+    this.db
+      .prepare('UPDATE focus_sessions SET distraction_count = ? WHERE id = ? AND user_id = ?')
+      .run(next, sessionId, userId);
+    return { distractionCount: next };
+  }
+
   public completeFocusSession(
     userId: string,
-    input: { sessionId: string; actualMinutes?: number; aborted?: boolean }
+    input: { sessionId: string; actualMinutes?: number; aborted?: boolean; distractionCount?: number }
   ) {
     const row = this.db
       .prepare(
@@ -3951,20 +4192,50 @@ export class PrepzoStore {
 
     const now = Date.now();
     const nowIso = new Date(now).toISOString();
-    const startedMs = new Date(String(row.started_at)).getTime();
-    const elapsedMins = Math.max(1, Math.round((now - startedMs) / 60000));
+    const elapsedSeconds = computeFocusElapsedSeconds({
+      startedAtIso: String(row.started_at),
+      pausedAtIso: row.paused_at ? String(row.paused_at) : null,
+      pausedSeconds: Number(row.paused_seconds ?? 0),
+      nowMs: now,
+    });
+    const elapsedMins = Math.max(1, Math.round(elapsedSeconds / 60));
     const targetMins = Number(row.target_minutes);
     const actualMinutes = input.aborted
-      ? Math.max(0, input.actualMinutes ?? elapsedMins)
-      : Math.max(1, Math.min(240, input.actualMinutes ?? Math.max(targetMins, elapsedMins)));
+      ? Math.max(0, input.actualMinutes ?? Math.floor(elapsedSeconds / 60))
+      : Math.max(1, Math.min(240, input.actualMinutes ?? elapsedMins));
     const nextStatus = input.aborted ? 'aborted' : 'completed';
+    const nextDistractions = Math.max(
+      Number(row.distraction_count ?? 0),
+      Math.max(0, Math.round(input.distractionCount ?? 0))
+    );
 
     this.db
-      .prepare('UPDATE focus_sessions SET status = ?, actual_minutes = ?, ended_at = ? WHERE id = ? AND user_id = ?')
-      .run(nextStatus, actualMinutes, nowIso, input.sessionId, userId);
+      .prepare(
+        `UPDATE focus_sessions SET
+          status = ?,
+          actual_minutes = ?,
+          paused_at = NULL,
+          distraction_count = ?,
+          ended_at = ?
+         WHERE id = ? AND user_id = ?`
+      )
+      .run(nextStatus, actualMinutes, nextDistractions, nowIso, input.sessionId, userId);
 
     let xpEarned = 0;
     if (!input.aborted) {
+      // Save focus minutes + sprint count straight into the chapter progress!
+      this.db
+        .prepare(
+          `UPDATE chapter_progress SET
+            state = CASE WHEN state = 'not_started' THEN 'learning' ELSE state END,
+            learning_started_at = COALESCE(learning_started_at, ?),
+            studied_minutes = COALESCE(studied_minutes, 0) + ?,
+            focus_sessions_count = COALESCE(focus_sessions_count, 0) + 1,
+            updated_at = ?
+           WHERE user_id = ? AND chapter_id = ?`
+        )
+        .run(nowIso, actualMinutes, nowIso, userId, String(row.chapter_id));
+
       const hoursAdded = Number((actualMinutes / 60).toFixed(2));
       const matchingGoals = this.db
         .prepare(
@@ -3993,6 +4264,19 @@ export class PrepzoStore {
         bonus
       );
       xpEarned = award.xpEarned;
+
+      this.db
+        .prepare(
+          `INSERT INTO notifications (id, user_id, type, title, body, is_read, created_at)
+           VALUES (?, ?, 'system', ?, ?, 0, ?)`
+        )
+        .run(
+          crypto.randomUUID(),
+          userId,
+          `Focus saved · ${actualMinutes}m on ${String(row.chapter_title)}`,
+          `Logged ${actualMinutes}m into ${String(row.subject_name)} (${String(row.chapter_title)}), updated your study goals, and awarded +${xpEarned} XP.`,
+          nowIso
+        );
 
       const profile = this.db
         .prepare('SELECT nickname, avatar_color, leaderboard_opt_in FROM profiles WHERE user_id = ?')
@@ -4029,10 +4313,14 @@ export class PrepzoStore {
         chapterId: String(row.chapter_id),
         chapterTitle: String(row.chapter_title),
         title: String(row.title),
+        mode: (row.mode === 'pomodoro' || row.mode === 'sprint' ? row.mode : 'deep') as 'deep' | 'pomodoro' | 'sprint',
         targetMinutes: targetMins,
         actualMinutes,
         status: nextStatus as 'completed' | 'aborted',
         startedAt: String(row.started_at),
+        pausedAt: null,
+        pausedSeconds: Number(row.paused_seconds ?? 0),
+        distractionCount: nextDistractions,
         endedAt: nowIso,
       },
       xpEarned,

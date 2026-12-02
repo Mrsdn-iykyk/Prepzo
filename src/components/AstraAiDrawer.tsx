@@ -812,12 +812,12 @@ export function AstraAiDrawer({
             </span>
             <div className="min-w-0">
               <h2 className="font-display text-base sm:text-lg font-bold gradient-text truncate">
-                PREPZO AI Guru
+                PREPZO AI Guru · Personal Tuition Teacher
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {effectiveGuest
-                  ? 'Open voice & unlimited file tutor · Anyone can ask'
-                  : 'Unlimited uploads · Two-way voice · Live timetable & quizzes'}
+                  ? 'Unlimited photos, PDFs & 2-way voice tuition · Anyone can ask'
+                  : 'Unlimited image/PDF tuition · Two-way voice · Live timetable & quizzes'}
               </p>
             </div>
           </div>
@@ -993,15 +993,17 @@ export function AstraAiDrawer({
               )}
 
               {messages.length === 0 && (
-                <div className="py-4 space-y-4">
-                  <div className="p-4 rounded-2xl glass-panel-muted space-y-2">
+                <div className="py-4 space-y-4 animate-rise-in">
+                  <div className="p-4 rounded-2xl glass-card space-y-2">
+                    <p className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                      Talk to AI Guru like your own personal tuition teacher
+                    </p>
                     <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
-                      Upload unlimited PDFs, handwritten photo pages, notes, audio clips, or videos—or
-                      talk hands-free using{' '}
+                      Send <strong>unlimited photos, handwritten workbook pages, PDFs, screenshots, audio clips, or notes</strong>—then ask doubts until every step clicks. Turn on{' '}
                       <span className="font-semibold text-indigo-700 dark:text-indigo-300">
                         Two-Way Voice
                       </span>{' '}
-                      for step-by-step mastery answers.
+                      for hands-free spoken explanations.
                     </p>
                   </div>
 

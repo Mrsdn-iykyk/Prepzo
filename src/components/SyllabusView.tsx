@@ -5,6 +5,7 @@ import {
   Calendar,
   CheckCircle2,
   CheckSquare,
+  Clock,
   ExternalLink,
   Flag,
   Info,
@@ -18,11 +19,13 @@ import {
   Zap,
 } from 'lucide-react';
 import { CHAPTER_STAGE_CHECKLIST } from '../engine/config';
+import { OPTIONAL_SUBJECT_IDS } from '../db/seedData';
 import {
   shouldCelebrateChapterCompletion,
   shouldCelebrateGoalCompletion,
 } from '../engine/celebrationHelpers';
 import { buildChapterRoadmap } from '../engine/roadmap';
+import { formatStudyMinutesLabel } from '../engine/timerUtils';
 import type { ChapterEntryPath, ChapterStudyMode } from '../engine/types';
 import { apiRequest, getStoredPreference, setStoredPreference } from '../lib/api';
 import type { DashboardBundle, StudyGoalDTO, SubjectChapterDTO } from '../types/app';
@@ -80,6 +83,8 @@ export function SyllabusView({
   const [stateFilter, setStateFilter] = useState<string>('all');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [customStudyMinutes, setCustomStudyMinutes] = useState('30');
+  const [showOptionalPicker, setShowOptionalPicker] = useState(false);
 
   // Study goals in Syllabus
   const [goalTitle, setGoalTitle] = useState('');
@@ -162,6 +167,7 @@ export function SyllabusView({
       lectureOrNcertDone?: boolean;
       samplePaperDone?: boolean;
       markCompleted?: boolean;
+      studiedMinutesToAdd?: number;
     }
   ) {
     setBusy(true);
@@ -172,11 +178,13 @@ export function SyllabusView({
         body: payload,
       });
       setFeedback(
-        payload.markCompleted === true
-          ? 'Chapter marked completed! Confetti & +60 XP unlocked.'
-          : payload.markCompleted === false
-            ? 'Chapter completion cleared.'
-            : 'Chapter roadmap updated.'
+        payload.studiedMinutesToAdd && payload.studiedMinutesToAdd > 0
+          ? `Logged +${payload.studiedMinutesToAdd}m of study time!`
+          : payload.markCompleted === true
+            ? 'Chapter marked completed! Confetti & +60 XP unlocked.'
+            : payload.markCompleted === false
+              ? 'Chapter completion cleared.'
+              : 'Chapter roadmap updated.'
       );
       await onRefresh();
     } catch (err) {
@@ -383,20 +391,26 @@ export function SyllabusView({
     }
   }
 
-  async function handleAddAgricultureSubject() {
+  async function handleAddOptionalSubject(subjectId: string) {
+    const subjMeta = bundle.availableSubjects.find((s) => s.id === subjectId);
     setBusy(true);
     setFeedback(null);
+    setShowOptionalPicker(false);
     try {
-      const next = [...new Set([...bundle.selectedSubjectIds, 'subj-agri'])];
+      const next = [...new Set([...bundle.selectedSubjectIds, subjectId])];
       await apiRequest('/api/subjects/selection', {
         method: 'POST',
         body: { selectedSubjectIds: next },
       });
       await onRefresh();
-      setActiveSubjectId('subj-agri');
-      setFeedback('Agriculture (408) added to your CBSE Class 10 syllabus.');
+      setActiveSubjectId(subjectId);
+      setFeedback(
+        subjMeta
+          ? `${subjMeta.name} (${subjMeta.code}) added to your CBSE Class 10 syllabus.`
+          : 'Optional subject added to your CBSE Class 10 syllabus.'
+      );
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Could not add Agriculture (408).');
+      setFeedback(err instanceof Error ? err.message : 'Could not add optional subject.');
     } finally {
       setBusy(false);
     }
@@ -421,7 +435,12 @@ export function SyllabusView({
   const activeSubjectProgress = bundle.syllabusProgress.bySubject.find(
     (s) => s.subjectId === activeSubjectId
   );
-  const hasAgriculture = bundle.selectedSubjectIds.includes('subj-agri');
+  const optionalSubjectSet = new Set<string>(OPTIONAL_SUBJECT_IDS);
+  const unenrolledOptionalSubjects = bundle.availableSubjects.filter(
+    (s) =>
+      (optionalSubjectSet.has(s.id) || !bundle.selectedSubjectIds.includes(s.id)) &&
+      !bundle.selectedSubjectIds.includes(s.id)
+  );
 
   return (
     <div className="space-y-6">
@@ -534,16 +553,42 @@ export function SyllabusView({
                   {s.name} ({s.chapters.length})
                 </button>
               ))}
-              {!hasAgriculture && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleAddAgricultureSubject}
-                  className="min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap border border-dashed border-emerald-500/60 text-emerald-700 dark:text-emerald-300 bg-emerald-500/5 hover:bg-emerald-500/15 inline-flex items-center gap-1"
-                >
-                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Add Agriculture (408)</span>
-                </button>
+              {unenrolledOptionalSubjects.length > 0 && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    data-testid="add-optional-subject-btn"
+                    onClick={() => setShowOptionalPicker((v) => !v)}
+                    className="min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap border border-dashed border-emerald-500/60 text-emerald-700 dark:text-emerald-300 bg-emerald-500/5 hover:bg-emerald-500/15 inline-flex items-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Add Optional Subject ({unenrolledOptionalSubjects.length})</span>
+                  </button>
+                  {showOptionalPicker && (
+                    <div className="absolute left-0 mt-1.5 w-72 glass-card animate-modal-in rounded-2xl p-2 shadow-2xl z-30 space-y-1">
+                      <p className="px-2.5 py-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        CBSE Class 10 Additional &amp; Optional Subjects
+                      </p>
+                      {unenrolledOptionalSubjects.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleAddOptionalSubject(opt.id)}
+                          className="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl text-left text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-indigo-500/10 flex items-center justify-between gap-2"
+                        >
+                          <span className="truncate">
+                            {opt.name} ({opt.code})
+                          </span>
+                          <span className="font-mono text-[11px] text-indigo-600 dark:text-indigo-400 shrink-0">
+                            {opt.chaptersCount} ch
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
               {onOpenSubjectsModal && (
                 <button
@@ -594,9 +639,9 @@ export function SyllabusView({
                 </strong>
               </span>
             </div>
-            <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+            <div className="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
               <div
-                className="h-full bg-indigo-600 dark:bg-indigo-500 transition-all"
+                className="h-full bg-gradient-to-r from-indigo-600 via-violet-500 to-sky-500 progress-shimmer transition-all duration-500"
                 style={{ width: `${activeSubjectProgress.completionPercent}%` }}
               />
             </div>
@@ -667,6 +712,20 @@ export function SyllabusView({
                         <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                           {topicDone}/{ch.topics.length} topics · {100 - journeyPct}% left
                         </span>
+                        {(ch.studiedMinutes > 0 || ch.focusSessionsCount > 0) && (
+                          <span
+                            data-testid={`chapter-studied-${ch.chapterId}`}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums"
+                          >
+                            <Clock className="w-3 h-3" aria-hidden="true" />
+                            <span>
+                              {formatStudyMinutesLabel(ch.studiedMinutes)} studied
+                              {ch.focusSessionsCount > 0
+                                ? ` · ${ch.focusSessionsCount} sprint${ch.focusSessionsCount === 1 ? '' : 's'}`
+                                : ''}
+                            </span>
+                          </span>
+                        )}
                       </div>
                       <div className="h-1 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden max-w-[240px]">
                         <div
@@ -753,6 +812,17 @@ export function SyllabusView({
                           <span>Chapter completed ✓</span>
                         </span>
                       )}
+                      <span
+                        data-testid="selected-chapter-studied"
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums"
+                      >
+                        <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>
+                          {formatStudyMinutesLabel(selectedChapter.studiedMinutes)} studied ·{' '}
+                          {selectedChapter.focusSessionsCount} sprint
+                          {selectedChapter.focusSessionsCount === 1 ? '' : 's'}
+                        </span>
+                      </span>
                       <span className="text-xs text-slate-600 dark:text-slate-300">
                         Topics: {selectedChapter.topics.join(', ')}
                       </span>
@@ -805,6 +875,54 @@ export function SyllabusView({
                       >
                         <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>Ask AI Tutor</span>
+                      </button>
+                    </div>
+
+                    {/* Quick manual study time logger */}
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Log study time:
+                      </span>
+                      {[15, 30, 45].map((mins) => (
+                        <button
+                          key={mins}
+                          type="button"
+                          disabled={busy}
+                          data-testid={`log-study-${mins}m-btn`}
+                          onClick={() =>
+                            handleRoadmapPatch(selectedChapter.chapterId, {
+                              studiedMinutesToAdd: mins,
+                            })
+                          }
+                          className="min-h-[30px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          +{mins}m
+                        </button>
+                      ))}
+                      <input
+                        type="number"
+                        min={1}
+                        max={600}
+                        value={customStudyMinutes}
+                        onChange={(e) => setCustomStudyMinutes(e.target.value)}
+                        aria-label="Custom study minutes"
+                        className="w-14 min-h-[30px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono tabular-nums text-slate-900 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={busy}
+                        data-testid="log-study-custom-btn"
+                        onClick={() => {
+                          const mins = Math.max(1, Math.min(600, Math.round(Number(customStudyMinutes) || 0)));
+                          if (mins > 0) {
+                            handleRoadmapPatch(selectedChapter.chapterId, {
+                              studiedMinutesToAdd: mins,
+                            });
+                          }
+                        }}
+                        className="min-h-[30px] px-2.5 rounded-lg bg-slate-800 dark:bg-slate-700 hover:bg-slate-700 dark:hover:bg-slate-600 text-white text-[11px] font-semibold"
+                      >
+                        Add
                       </button>
                     </div>
                   </div>

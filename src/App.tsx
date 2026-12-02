@@ -9,17 +9,20 @@ import {
   ClipboardList,
   Cloud,
   FileSpreadsheet,
+  Flame,
+  HelpCircle,
   Home,
   Lock,
   LogOut,
+  Mail,
   Moon,
   Settings,
   ShieldCheck,
   Sparkles,
   Sun,
   Trophy,
-  User,
   WifiOff,
+  Zap,
 } from 'lucide-react';
 import {
   ApiHttpError,
@@ -45,6 +48,7 @@ import {
 import {
   backupBundleToFirestore,
   buildCloudSnapshotFromBundle,
+  clearCloudSyncMemoryCache,
   reloadFirebaseVerificationStatus,
   resendFirebaseVerificationEmail,
   restoreBackupFromFirestore,
@@ -66,7 +70,22 @@ import { ProgressView } from './components/ProgressView';
 import { ProfileMenuModals } from './components/ProfileMenuModals';
 import { AstraAiDrawer, type AiDrawerTriggerOptions } from './components/AstraAiDrawer';
 import { FocusSessionModal } from './components/FocusSessionModal';
+import { FocusMiniBar } from './components/FocusMiniBar';
+import { FeatureGuideModal } from './components/FeatureGuideModal';
+import { XpAndStreakModal, type XpModalTab } from './components/XpAndStreakModal';
 import { ConfettiCelebration, type CelebrationEvent } from './components/ConfettiCelebration';
+import {
+  computeFocusElapsedSeconds,
+  computeTaskCountdown,
+  formatCountdownClock,
+} from './engine/timerUtils';
+import {
+  getNotificationPermission,
+  isBackgroundAlertsEnabled,
+  isNotificationSupported,
+  playCompletionChime,
+  showTimerNotification,
+} from './lib/timerNotifications';
 
 const NAV_ITEMS: Array<{ id: PrimaryTab; label: string; Icon: typeof Home }> = [
   { id: 'today', label: 'Today', Icon: Home },
@@ -105,13 +124,43 @@ export default function App() {
     setStoredPreference('selected_chapter', chapterId);
   }, []);
 
-  const [profileModal, setProfileModal] = useState<ProfileModalTab>(null);
+  const [profileModal, setProfileModalState] = useState<ProfileModalTab>(() => {
+    const saved = getStoredPreference('profile_modal', '');
+    return saved === 'exams' ||
+      saved === 'notifications' ||
+      saved === 'settings' ||
+      saved === 'profile' ||
+      saved === 'admin'
+      ? saved
+      : null;
+  });
+  const setProfileModal = useCallback((tab: ProfileModalTab) => {
+    setProfileModalState(tab);
+    setStoredPreference('profile_modal', tab);
+  }, []);
+
+  const [xpModalTab, setXpModalTabState] = useState<XpModalTab | null>(() => {
+    const saved = getStoredPreference('xp_modal', '');
+    return saved === 'xp' || saved === 'streak' || saved === 'prizes' ? saved : null;
+  });
+  const setXpModalTab = useCallback((tab: XpModalTab | null) => {
+    setXpModalTabState(tab);
+    setStoredPreference('xp_modal', tab);
+  }, []);
+
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
 
   // Global Astra AI Drawer state
   const [guestAiOpen, setGuestAiOpen] = useState(false);
-  const [aiOpen, setAiOpen] = useState(false);
-  const [aiMode, setAiMode] = useState<'chat' | 'quiz'>('chat');
+  const [aiOpen, setAiOpenState] = useState(() => getStoredPreference('ai_open', '') === '1');
+  const setAiOpen = useCallback((open: boolean) => {
+    setAiOpenState(open);
+    setStoredPreference('ai_open', open ? '1' : null);
+  }, []);
+  const [aiMode, setAiMode] = useState<'chat' | 'quiz'>(() =>
+    getStoredPreference('ai_mode', 'chat') === 'quiz' ? 'quiz' : 'chat'
+  );
   const [aiChapterId, setAiChapterId] = useState<string | null>(null);
   const [aiQuizMode, setAiQuizMode] = useState<
     'concept_check' | 'question_accuracy' | 'chapter_test'
@@ -149,9 +198,22 @@ export default function App() {
   const lastSyncedSigRef = useRef<string>('');
   const lastOwnUploadAtRef = useRef<number>(0);
   const isUploadingRef = useRef<boolean>(false);
+  const queuedSyncRef = useRef<boolean>(false);
+  const syncDebounceRef = useRef<number | null>(null);
+  const latestSyncTargetRef = useRef<{
+    uid: string;
+    email: string;
+    bundle: DashboardBundle;
+    sig: string;
+  } | null>(null);
 
   const firebaseAuthReadyRef = useRef<boolean>(false);
   const autoRecoveredUidRef = useRef<string | null>(null);
+  const autoAuthSwapUidRef = useRef<string | null>(null);
+  const autoOpenedFocusIdRef = useRef<string | null>(null);
+  const notifiedFinishedIdRef = useRef<string | null>(null);
+  const lastBgNotifAtRef = useRef<number>(0);
+  const lastDistractionAtRef = useRef<number>(0);
 
   const loadBundle = useCallback(async (checkSessionFirst = false) => {
     setLoadError(null);
@@ -177,19 +239,25 @@ export default function App() {
         }
         if (lastSessionErr) {
           const status = lastSessionErr instanceof ApiHttpError ? lastSessionErr.status : 0;
-          if (status === 404 || status === 401) {
-            setStoredToken('');
+          if (status === 401) {
             session = { authenticated: false };
           } else {
             throw lastSessionErr;
           }
         }
         if (!session?.authenticated) {
-          // If the user has an active persisted Firebase session (e.g. after server restart), silently re-link & restore
+          // Wait cleanly for Firebase persistence to hydrate IndexedDB before assuming logged out
+          if (!firebaseAuthReadyRef.current && typeof auth.authStateReady === 'function') {
+            await Promise.race([
+              auth.authStateReady().catch(() => {}),
+              new Promise<void>((resolve) => window.setTimeout(resolve, 4000)),
+            ]);
+            firebaseAuthReadyRef.current = true;
+          }
           let fbUser = auth.currentUser;
           if (!fbUser && !firebaseAuthReadyRef.current) {
             fbUser = await new Promise<FirebaseUser | null>((resolve) => {
-              const timer = window.setTimeout(() => resolve(auth.currentUser), 1000);
+              const timer = window.setTimeout(() => resolve(auth.currentUser), 2000);
               const unsub = subscribeFirebaseAuth((u) => {
                 firebaseAuthReadyRef.current = true;
                 window.clearTimeout(timer);
@@ -236,11 +304,12 @@ export default function App() {
       const data = await apiRequest<DashboardBundle>('/api/me');
       setBundle(data);
       setAuthed(true);
+      setStoredPreference('auth_mode', null);
       setOfflineCount(getOfflineQueue().length);
     } catch (err) {
       const status = err instanceof ApiHttpError ? err.status : 0;
       const msg = err instanceof Error ? err.message : '';
-      if (status === 401 || status === 404 || msg.toLowerCase().includes('authentication')) {
+      if (status === 401 || msg.toLowerCase().includes('authentication required')) {
         setStoredToken('');
         setAuthed(false);
         setBundle(null);
@@ -252,22 +321,74 @@ export default function App() {
     }
   }, []);
 
+  const prevTabRef = useRef<PrimaryTab>(activeTab);
+  const restoredScrollRef = useRef(false);
+
   useEffect(() => {
-    window.scrollTo({ top: 0 });
+    if (prevTabRef.current !== activeTab) {
+      prevTabRef.current = activeTab;
+      window.scrollTo({ top: 0 });
+    }
   }, [activeTab]);
+
+  // Save scroll position per tab and restore on page reload without jumping back to top
+  useEffect(() => {
+    if (!authed || loading || !bundle) return;
+    if (!restoredScrollRef.current) {
+      restoredScrollRef.current = true;
+      try {
+        const savedY = Number(sessionStorage.getItem(`prepzo_scroll_${activeTab}`) || '0');
+        if (savedY > 0) {
+          window.requestAnimationFrame(() => window.scrollTo({ top: savedY }));
+        }
+      } catch {
+        // ignore
+      }
+    }
+    let scrollTimer: number | null = null;
+    const onScroll = () => {
+      if (scrollTimer !== null) window.clearTimeout(scrollTimer);
+      scrollTimer = window.setTimeout(() => {
+        try {
+          sessionStorage.setItem(`prepzo_scroll_${activeTab}`, String(Math.round(window.scrollY)));
+        } catch {
+          // ignore
+        }
+      }, 150);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      if (scrollTimer !== null) window.clearTimeout(scrollTimer);
+      window.removeEventListener('scroll', onScroll);
+    };
+  }, [authed, loading, bundle, activeTab]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1' && !getStoredToken()) {
-      apiRequest<{ token: string }>('/api/auth/demo', {
-        method: 'POST',
-        body: { mode: 'student' },
-      })
-        .then((res) => {
-          setStoredToken(res.token);
-          return loadBundle(false);
+    if (params.get('autostart') === '1') {
+      if (getStoredToken()) {
+        loadBundle(true).catch(() =>
+          apiRequest<{ token: string }>('/api/auth/demo', {
+            method: 'POST',
+            body: { mode: 'student' },
+          })
+            .then((res) => {
+              setStoredToken(res.token);
+              return loadBundle(false);
+            })
+            .catch(() => {})
+        );
+      } else {
+        apiRequest<{ token: string }>('/api/auth/demo', {
+          method: 'POST',
+          body: { mode: 'student' },
         })
-        .catch(() => loadBundle(true));
+          .then((res) => {
+            setStoredToken(res.token);
+            return loadBundle(false);
+          })
+          .catch(() => loadBundle(true));
+      }
     } else {
       loadBundle(true);
     }
@@ -300,6 +421,166 @@ export default function App() {
     });
     return () => unsub();
   }, []);
+
+  // Reactive cold-start Firebase -> backend session recovery if Firebase resolves after initial load
+  useEffect(() => {
+    if (loading || authed || !firebaseUser || !firebaseEmailVerified || firebaseConfigIssue) return;
+    if (autoAuthSwapUidRef.current === firebaseUser.uid) return;
+    autoAuthSwapUidRef.current = firebaseUser.uid;
+    firebaseUser
+      .getIdToken()
+      .then((idToken) =>
+        apiRequest<{ token: string; isNewUser: boolean }>('/api/auth/firebase', {
+          method: 'POST',
+          body: { idToken, nickname: firebaseUser.displayName || undefined },
+        })
+      )
+      .then(async (authRes) => {
+        setStoredToken(authRes.token);
+        if (authRes.isNewUser) {
+          const cloudBackup = await restoreBackupFromFirestore(firebaseUser.uid).catch(() => null);
+          if (cloudBackup) {
+            await apiRequest('/api/cloud/restore', {
+              method: 'POST',
+              body: cloudBackup,
+            }).catch(() => {});
+          }
+        }
+        await loadBundle(false);
+      })
+      .catch(() => {
+        autoAuthSwapUidRef.current = null;
+      });
+  }, [loading, authed, firebaseUser, firebaseEmailVerified, firebaseConfigIssue, loadBundle]);
+
+  // Auto-resume active Focus session on cold reopen / refresh so students return directly to Focus
+  useEffect(() => {
+    const activeFocus = bundle?.activeFocusSession;
+    if (!activeFocus) {
+      autoOpenedFocusIdRef.current = null;
+      return;
+    }
+    if (autoOpenedFocusIdRef.current !== activeFocus.id) {
+      autoOpenedFocusIdRef.current = activeFocus.id;
+      setFocusInitialChapterId(activeFocus.chapterId);
+      setFocusInitialMinutes(activeFocus.targetMinutes);
+      setFocusOpen(true);
+    }
+  }, [bundle?.activeFocusSession]);
+
+  // Live title countdown, completion chime, background timer notifications & Focus Shield distraction tracking
+  useEffect(() => {
+    const activeFocus = bundle?.activeFocusSession ?? null;
+    const activeTimer = bundle?.activeTimer ?? null;
+    const defaultTitle = 'PREPZO — CBSE Class 10 Study Planner';
+
+    if (!authed || (!activeFocus && !activeTimer)) {
+      document.title = defaultTitle;
+      return;
+    }
+
+    const activeTask = activeTimer
+      ? bundle?.tasks.find((t) => t.id === activeTimer.taskId) ?? null
+      : null;
+
+    const tick = () => {
+      if (activeFocus) {
+        const totalSec = activeFocus.targetMinutes * 60;
+        const elapsedSec = computeFocusElapsedSeconds({
+          startedAtIso: activeFocus.startedAt,
+          pausedAtIso: activeFocus.pausedAt,
+          pausedSeconds: activeFocus.pausedSeconds,
+        });
+        const remainingSec = Math.max(0, totalSec - elapsedSec);
+        const clock = formatCountdownClock(remainingSec);
+        document.title = activeFocus.pausedAt
+          ? `Paused (${clock}) · Focus — PREPZO`
+          : `${clock} · Focus — PREPZO`;
+
+        if (remainingSec === 0 && !activeFocus.pausedAt && notifiedFinishedIdRef.current !== activeFocus.id) {
+          notifiedFinishedIdRef.current = activeFocus.id;
+          playCompletionChime();
+          void showTimerNotification({
+            title: 'Master Focus sprint complete!',
+            body: `Target ${activeFocus.targetMinutes}m finished on ${activeFocus.chapterTitle}. Tap to save your chapter time & claim XP.`,
+            tag: `focus-done-${activeFocus.id}`,
+          });
+        }
+        return;
+      }
+
+      if (activeTimer) {
+        const startMs = Date.parse(activeTimer.startedAt);
+        const elapsedSec = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+        const countdown = computeTaskCountdown({
+          plannedMinutes: activeTask?.plannedMinutes ?? 30,
+          elapsedSeconds: elapsedSec,
+          priorActualMinutes: activeTask?.actualMinutes ?? 0,
+        });
+        document.title = `${countdown.formattedRemaining} · Timer — PREPZO`;
+
+        if (countdown.isFinished && notifiedFinishedIdRef.current !== activeTimer.sessionId) {
+          notifiedFinishedIdRef.current = activeTimer.sessionId;
+          playCompletionChime();
+          void showTimerNotification({
+            title: 'Study block timer complete!',
+            body: `Finished planned time on ${activeTask?.title ?? 'your study block'}. Reopen PREPZO to mark done.`,
+            tag: `task-done-${activeTimer.sessionId}`,
+          });
+        }
+      }
+    };
+
+    tick();
+    const intervalId = window.setInterval(tick, 1000);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden') return;
+      const now = Date.now();
+
+      if (activeFocus && !activeFocus.pausedAt) {
+        if (now - lastDistractionAtRef.current > 5000) {
+          lastDistractionAtRef.current = now;
+          void apiRequest('/api/focus/distraction', {
+            method: 'POST',
+            body: { sessionId: activeFocus.id },
+          }).catch(() => {});
+        }
+        if (now - lastBgNotifAtRef.current > 300_000) {
+          lastBgNotifAtRef.current = now;
+          const totalSec = activeFocus.targetMinutes * 60;
+          const elapsedSec = computeFocusElapsedSeconds({
+            startedAtIso: activeFocus.startedAt,
+            pausedAtIso: activeFocus.pausedAt,
+            pausedSeconds: activeFocus.pausedSeconds,
+            nowMs: now,
+          });
+          const rem = formatCountdownClock(Math.max(0, totalSec - elapsedSec));
+          void showTimerNotification({
+            title: `Focus running in background (${rem} left)`,
+            body: `${activeFocus.subjectName}: ${activeFocus.chapterTitle}. Stay locked in — reopen anytime to pause or save.`,
+            tag: 'prepzo-active-timer',
+            silent: true,
+          });
+        }
+      } else if (activeTimer && now - lastBgNotifAtRef.current > 300_000) {
+        lastBgNotifAtRef.current = now;
+        void showTimerNotification({
+          title: 'Study timer running in background',
+          body: `${activeTask?.title ?? 'Study block'} timer continues in the background.`,
+          tag: 'prepzo-active-timer',
+          silent: true,
+        });
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      document.title = defaultTitle;
+    };
+  }, [authed, bundle]);
 
   useEffect(() => subscribeFirebaseConfigIssue(setFirebaseConfigIssue), []);
 
@@ -382,68 +663,125 @@ export default function App() {
     };
   }, [authed, firebaseUser, firebaseEmailVerified, firebaseConfigIssue, loadBundle]);
 
-  // Real-time auto-upload + pagehide/visibility/beforeunload flush to Cloud Firestore on every chapter/study change
+  // First-run Features, How-To-Use & Disclaimer pop-up within ~3.5s on clean dashboard open
+  useEffect(() => {
+    if (!authed || !bundle?.profile.onboardingCompleted) return;
+    if (focusOpen || aiOpen || profileModal || guideOpen) return;
+    if (getStoredPreference('feature_guide_seen_v1', '') === '1') return;
+
+    const timer = window.setTimeout(() => {
+      setStoredPreference('feature_guide_seen_v1', '1');
+      setGuideOpen(true);
+      if (
+        isNotificationSupported() &&
+        getNotificationPermission() === 'granted' &&
+        isBackgroundAlertsEnabled()
+      ) {
+        void showTimerNotification({
+          title: 'Welcome to PREPZO — Quick Start Guide',
+          body: 'Tap AI Guru for unlimited image/PDF tuition, explore 12 CBSE subjects, and use Master Focus to auto-save study hours.',
+          tag: 'prepzo-welcome-guide',
+          silent: true,
+        });
+      }
+    }, 3500);
+
+    return () => window.clearTimeout(timer);
+  }, [authed, bundle?.profile.onboardingCompleted, focusOpen, aiOpen, profileModal, guideOpen]);
+
+  // Coalesced real-time Cloud Firestore upload (1500ms trailing debounce + single-flight queue + hide/pagehide flush)
   useEffect(() => {
     if (!authed || !bundle || !firebaseUser || !firebaseEmailVerified || !firebaseUser.email || firebaseConfigIssue) {
+      latestSyncTargetRef.current = null;
       return;
     }
+
     const snapshot = buildCloudSnapshotFromBundle(bundle);
     const sig = JSON.stringify(snapshot);
+    latestSyncTargetRef.current = {
+      uid: firebaseUser.uid,
+      email: firebaseUser.email,
+      bundle,
+      sig,
+    };
+
     if (sig === lastSyncedSigRef.current) return;
 
-    let cancelled = false;
-    const performSync = async () => {
-      if (cancelled) return;
+    const drainSyncQueue = async () => {
+      const target = latestSyncTargetRef.current;
+      if (!target || target.sig === lastSyncedSigRef.current) return;
+
+      if (isUploadingRef.current) {
+        queuedSyncRef.current = true;
+        return;
+      }
+
       isUploadingRef.current = true;
+      queuedSyncRef.current = false;
       setCloudSyncState('syncing');
+
       try {
-        lastSyncedSigRef.current = sig;
+        lastSyncedSigRef.current = target.sig;
         lastOwnUploadAtRef.current = Date.now();
-        await backupBundleToFirestore(firebaseUser.uid, firebaseUser.email!, bundle);
-        if (!cancelled) {
-          lastOwnUploadAtRef.current = Date.now();
-          setLastCloudSyncAt(new Date().toISOString());
-          setCloudSyncState('synced');
-          setSyncError(null);
-        }
+        await backupBundleToFirestore(target.uid, target.email, target.bundle);
+        lastOwnUploadAtRef.current = Date.now();
+        setLastCloudSyncAt(new Date().toISOString());
+        setCloudSyncState('synced');
+        setSyncError(null);
       } catch (err) {
-        if (!cancelled) {
-          lastSyncedSigRef.current = '';
-          setCloudSyncState('error');
-          setSyncError(formatFirebaseClientError(err));
-          if (isFirebaseApiKeyError(err)) {
-            void signOutFirebase().catch(() => {});
-          }
+        lastSyncedSigRef.current = '';
+        setCloudSyncState('error');
+        setSyncError(formatFirebaseClientError(err));
+        if (isFirebaseApiKeyError(err)) {
+          void signOutFirebase().catch(() => {});
         }
       } finally {
         isUploadingRef.current = false;
+        const nextTarget = latestSyncTargetRef.current;
+        if (queuedSyncRef.current || (nextTarget && nextTarget.sig !== lastSyncedSigRef.current)) {
+          queuedSyncRef.current = false;
+          window.setTimeout(() => {
+            void drainSyncQueue();
+          }, 250);
+        }
       }
     };
 
-    const timer = window.setTimeout(() => {
-      void performSync();
-    }, 120);
+    if (syncDebounceRef.current !== null) {
+      window.clearTimeout(syncDebounceRef.current);
+    }
+    syncDebounceRef.current = window.setTimeout(() => {
+      syncDebounceRef.current = null;
+      void drainSyncQueue();
+    }, 1500);
 
     const flushOnHide = () => {
-      if (document.visibilityState === 'hidden' && sig !== lastSyncedSigRef.current) {
-        void performSync();
+      if (document.visibilityState === 'hidden') {
+        if (syncDebounceRef.current !== null) {
+          window.clearTimeout(syncDebounceRef.current);
+          syncDebounceRef.current = null;
+        }
+        void drainSyncQueue();
       }
     };
     const flushImmediately = () => {
-      if (sig !== lastSyncedSigRef.current) {
-        void performSync();
+      if (syncDebounceRef.current !== null) {
+        window.clearTimeout(syncDebounceRef.current);
+        syncDebounceRef.current = null;
       }
+      void drainSyncQueue();
     };
+
     document.addEventListener('visibilitychange', flushOnHide);
     window.addEventListener('pagehide', flushImmediately);
-    window.addEventListener('beforeunload', flushImmediately);
 
     return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
+      if (syncDebounceRef.current !== null) {
+        window.clearTimeout(syncDebounceRef.current);
+        syncDebounceRef.current = null;
+      }
       document.removeEventListener('visibilitychange', flushOnHide);
       window.removeEventListener('pagehide', flushImmediately);
-      window.removeEventListener('beforeunload', flushImmediately);
     };
   }, [authed, bundle, firebaseUser, firebaseEmailVerified, firebaseConfigIssue]);
 
@@ -570,8 +908,11 @@ export default function App() {
   async function handleLogout() {
     await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
     await signOutFirebase().catch(() => {});
+    clearCloudSyncMemoryCache();
     clearAllLocalAppStorage();
     lastSyncedSigRef.current = '';
+    latestSyncTargetRef.current = null;
+    queuedSyncRef.current = false;
     autoRecoveredUidRef.current = null;
     setLastCloudSyncAt(null);
     setCloudSyncState('idle');
@@ -587,7 +928,9 @@ export default function App() {
   }
 
   function handleOpenAi(opts: AiDrawerTriggerOptions = {}) {
-    setAiMode(opts.mode ?? 'chat');
+    const nextMode = opts.mode ?? 'chat';
+    setAiMode(nextMode);
+    setStoredPreference('ai_mode', nextMode);
     setAiChapterId(opts.chapterId ?? selectedChapterId ?? bundle?.chapters[0]?.chapterId ?? null);
     setAiQuizMode(opts.quizMode ?? 'concept_check');
     setAiPrompt(opts.prompt ?? '');
@@ -807,6 +1150,15 @@ export default function App() {
             <Settings className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span className="hidden lg:inline">Settings</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setGuideOpen(true)}
+            data-testid="sidebar-app-guide-btn"
+            className="w-full min-h-[40px] px-3 rounded-xl flex items-center justify-center lg:justify-start gap-3 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10"
+          >
+            <HelpCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="hidden lg:inline">App Guide</span>
+          </button>
           {bundle.user.role === 'admin' && (
             <button
               type="button"
@@ -867,35 +1219,46 @@ export default function App() {
                 <LogOut className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
+            <a
+              href="mailto:mr.sdn29102010@gmail.com?subject=PREPZO%20Feedback%20%2F%20Change%20Request"
+              className="hidden lg:flex items-center gap-1.5 px-1 pt-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 truncate"
+              title="Contact developer / send remarks: mr.sdn29102010@gmail.com"
+            >
+              <Mail className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">mr.sdn29102010@gmail.com</span>
+            </a>
           </div>
         </div>
       </aside>
 
-      {/* Mobile Compact Header */}
-      <header className="md:hidden sticky top-0 z-30 h-[54px] glass-sidebar border-b px-3 flex items-center justify-between gap-2">
+      {/* Mobile Compact Header with Streak Fire & Total XP */}
+      <header className="md:hidden sticky top-0 z-30 h-[56px] glass-sidebar border-b px-2.5 flex items-center justify-between gap-1.5">
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="font-display text-base font-extrabold gradient-text">
+          <span className="font-display text-sm sm:text-base font-extrabold gradient-text shrink-0">
             PREPZO
           </span>
-          {firebaseUser && (
-            <span
-              title={lastCloudSyncAt ? `Real-time sync active · Last uploaded ${lastCloudSyncAt.slice(11, 16)}` : 'Real-time Cloud Sync'}
-              className={`inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${
-                firebaseEmailVerified
-                  ? cloudSyncState === 'syncing'
-                    ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 animate-pulse'
-                    : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-                  : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
-              }`}
-            >
-              <Cloud className="w-2.5 h-2.5" aria-hidden="true" />
-              <span className="hidden xs:inline">
-                {!firebaseEmailVerified ? 'Verify' : cloudSyncState === 'syncing' ? 'Sync' : 'Live'}
-              </span>
-            </span>
-          )}
+          <button
+            type="button"
+            onClick={() => setXpModalTab('streak')}
+            data-testid="mobile-streak-btn"
+            aria-label={`${bundle.gamification.streakDays} day streak — open streak details`}
+            className="min-h-[34px] px-2 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-mono font-bold inline-flex items-center gap-1 tabular-nums shrink-0"
+          >
+            <Flame className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
+            <span>{bundle.gamification.streakDays}d</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setXpModalTab('xp')}
+            data-testid="mobile-xp-btn"
+            aria-label={`${bundle.gamification.totalXp} Total XP — open XP history and prizes`}
+            className="min-h-[34px] px-2 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-700 dark:text-indigo-300 text-[11px] font-mono font-bold inline-flex items-center gap-1 tabular-nums shrink-0"
+          >
+            <Zap className="w-3 h-3 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+            <span>{bundle.gamification.totalXp}</span>
+          </button>
         </div>
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-center gap-1 min-w-0">
           <div className="hidden sm:block">
             <PWAInstallButton compact />
           </div>
@@ -903,25 +1266,25 @@ export default function App() {
             type="button"
             onClick={() => handleStartFocus()}
             aria-label="Open Master Focus"
-            className="min-h-[38px] px-2.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 text-slate-800 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+            className="min-h-[36px] px-2 rounded-xl border border-slate-200/80 dark:border-slate-700/80 text-slate-800 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1 shrink-0"
           >
             <Lock className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
-            <span>Focus</span>
+            <span className="hidden xs:inline">Focus</span>
           </button>
           <button
             type="button"
             onClick={() => handleOpenAi({ mode: 'chat' })}
             aria-label="Open AI Guru"
-            className="min-h-[38px] px-2.5 rounded-xl btn-vibrant text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+            className="min-h-[36px] px-2.5 rounded-xl btn-vibrant text-xs font-semibold inline-flex items-center gap-1 shrink-0"
           >
             <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>AI Guru</span>
+            <span>AI</span>
           </button>
           <button
             type="button"
             onClick={toggleTheme}
             aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-slate-200/80 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 shrink-0"
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl border border-slate-200/80 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 shrink-0"
           >
             {theme === 'dark' ? (
               <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" />
@@ -935,20 +1298,34 @@ export default function App() {
               onClick={() => setProfileMenuOpen((v) => !v)}
               aria-expanded={profileMenuOpen}
               aria-label="Open profile menu"
-              className="min-h-[40px] px-2 flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white"
+              className="min-h-[38px] px-1.5 flex items-center gap-1 text-xs font-semibold text-slate-900 dark:text-white"
             >
-              <User className="w-4 h-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
-              <span className="hidden sm:inline max-w-[76px] truncate">{bundle.profile.nickname}</span>
+              <span
+                className="w-7 h-7 rounded-full text-white text-[11px] font-bold flex items-center justify-center shrink-0"
+                style={{ backgroundColor: bundle.profile.avatarColor }}
+              >
+                {bundle.profile.nickname.slice(0, 1).toUpperCase()}
+              </span>
             </button>
             {profileMenuOpen && (
-              <div className="absolute right-0 mt-1 w-52 glass-card rounded-xl shadow-xl p-1.5 z-50">
+              <div className="absolute right-0 mt-1 w-56 glass-card rounded-xl shadow-xl p-1.5 z-50">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setXpModalTab('xp');
+                    setProfileMenuOpen(false);
+                  }}
+                  className="w-full min-h-[42px] px-3 text-left text-xs font-semibold text-indigo-600 dark:text-indigo-400 rounded-lg hover:bg-indigo-500/10"
+                >
+                  XP History, Streak &amp; Prizes
+                </button>
                 <button
                   type="button"
                   onClick={() => {
                     setProfileModal('exams');
                     setProfileMenuOpen(false);
                   }}
-                  className="w-full min-h-[44px] px-3 text-left text-xs font-medium rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="w-full min-h-[42px] px-3 text-left text-xs font-medium rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
                   Exams date sheet
                 </button>
@@ -958,7 +1335,7 @@ export default function App() {
                     setProfileModal('notifications');
                     setProfileMenuOpen(false);
                   }}
-                  className="w-full min-h-[44px] px-3 text-left text-xs font-medium rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="w-full min-h-[42px] px-3 text-left text-xs font-medium rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
                   Notifications ({unreadCount})
                 </button>
@@ -968,7 +1345,7 @@ export default function App() {
                     setProfileModal('profile');
                     setProfileMenuOpen(false);
                   }}
-                  className="w-full min-h-[44px] px-3 text-left text-xs font-medium rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="w-full min-h-[42px] px-3 text-left text-xs font-medium rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
                   Profile
                 </button>
@@ -978,9 +1355,19 @@ export default function App() {
                     setProfileModal('settings');
                     setProfileMenuOpen(false);
                   }}
-                  className="w-full min-h-[44px] px-3 text-left text-xs font-medium rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="w-full min-h-[42px] px-3 text-left text-xs font-medium rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
                   Settings &amp; data export
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGuideOpen(true);
+                    setProfileMenuOpen(false);
+                  }}
+                  className="w-full min-h-[42px] px-3 text-left text-xs font-medium text-indigo-600 dark:text-indigo-400 rounded-lg hover:bg-indigo-500/10"
+                >
+                  Features &amp; How-To Guide
                 </button>
                 {bundle.user.role === 'admin' && (
                   <button
@@ -989,7 +1376,7 @@ export default function App() {
                       setProfileModal('admin');
                       setProfileMenuOpen(false);
                     }}
-                    className="w-full min-h-[44px] px-3 text-left text-xs font-semibold text-violet-600 dark:text-violet-400 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                    className="w-full min-h-[42px] px-3 text-left text-xs font-semibold text-violet-600 dark:text-violet-400 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
                   >
                     Admin verifier
                   </button>
@@ -997,7 +1384,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleLogout}
-                  className="w-full min-h-[44px] px-3 text-left text-xs font-semibold text-rose-600 dark:text-rose-400 rounded-lg hover:bg-rose-500/10"
+                  className="w-full min-h-[42px] px-3 text-left text-xs font-semibold text-rose-600 dark:text-rose-400 rounded-lg hover:bg-rose-500/10"
                 >
                   Sign out
                 </button>
@@ -1007,8 +1394,76 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6 pb-24 md:pb-10 max-w-6xl w-full mx-auto space-y-4">
+      {/* Main Column with Desktop Top Utility Bar */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header
+          data-testid="desktop-top-bar"
+          className="hidden md:flex sticky top-0 z-30 h-14 glass-sidebar border-b px-6 lg:px-8 items-center justify-between gap-4"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="font-display text-base font-extrabold tracking-tight gradient-text">
+              PREPZO
+            </span>
+            <span className="text-slate-300 dark:text-slate-700">/</span>
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 capitalize">
+              {activeTab}
+            </span>
+            <span className="text-xs text-slate-500 dark:text-slate-400 hidden xl:inline truncate">
+              · {bundle.profile.classLevel} ({bundle.profile.boardCode})
+              {bundle.profile.school ? ` · ${bundle.profile.school}` : ''}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Streak Fire Button */}
+            <button
+              type="button"
+              onClick={() => setXpModalTab('streak')}
+              data-testid="topbar-streak-btn"
+              title="Open streak details & freeze shields"
+              className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 tabular-nums transition-colors press-scale ${
+                bundle.gamification.streakAtRiskToday
+                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
+                  : 'border-orange-500/35 bg-gradient-to-r from-amber-500/15 to-orange-500/15 text-amber-700 dark:text-amber-300 hover:border-amber-400'
+              }`}
+            >
+              <Flame className="w-4 h-4 text-amber-500" aria-hidden="true" />
+              <span>{bundle.gamification.streakDays}d Streak</span>
+            </button>
+
+            {/* Total XP + History + Benefits & Prizes Button */}
+            <button
+              type="button"
+              onClick={() => setXpModalTab('xp')}
+              data-testid="topbar-xp-btn"
+              title="View Total XP, XP earning history, benefits & competition prizes"
+              className="min-h-[38px] px-3 rounded-xl border border-indigo-500/35 bg-indigo-500/10 hover:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-xs font-bold inline-flex items-center gap-1.5 tabular-nums transition-colors press-scale"
+            >
+              <Zap className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+              <span>{bundle.gamification.totalXp} XP</span>
+              <span className="text-[10px] font-mono opacity-80">· Lv.{bundle.gamification.level}</span>
+            </button>
+
+            {/* Profile Button */}
+            <button
+              type="button"
+              onClick={() => setProfileModal('profile')}
+              data-testid="topbar-profile-btn"
+              className="min-h-[38px] pl-1.5 pr-3 rounded-xl glass-panel-muted hover:border-indigo-400 inline-flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white transition-colors"
+            >
+              <span
+                className="w-6 h-6 rounded-full text-white text-[11px] font-bold flex items-center justify-center shrink-0"
+                style={{ backgroundColor: bundle.profile.avatarColor }}
+              >
+                {bundle.profile.nickname.slice(0, 1).toUpperCase()}
+              </span>
+              <span className="max-w-[120px] truncate">{bundle.profile.nickname}</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Main Content */}
+        <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6 pb-24 md:pb-10 max-w-6xl w-full mx-auto space-y-4">
         {(!isOnline || offlineCount > 0) && (
           <div
             role="status"
@@ -1055,6 +1510,8 @@ export default function App() {
             bundle={bundle}
             onRefresh={loadBundle}
             onOpenChapter={handleOpenChapter}
+            onOpenSyllabus={() => setActiveTab('syllabus')}
+            onOpenXpModal={(tab) => setXpModalTab(tab)}
             onOpenExams={() => setProfileModal('exams')}
             onOpenCompete={() => setActiveTab('compete')}
             onOpenPractice={() => setActiveTab('practice')}
@@ -1096,14 +1553,21 @@ export default function App() {
           />
         )}
 
-        <footer className="pt-8 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
+        <footer className="pt-8 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-3">
           <span className="inline-flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
             <span>PREPZO · Independent CBSE Class 10 planner (not affiliated with CBSE)</span>
           </span>
-          <span>Scores reflect recent evidence and never predict board marks.</span>
+          <a
+            href="mailto:mr.sdn29102010@gmail.com?subject=PREPZO%20Feedback%20%2F%20Remarks"
+            className="inline-flex items-center gap-1.5 text-indigo-600 dark:text-indigo-400 font-medium hover:underline"
+          >
+            <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Feedback / Contact: mr.sdn29102010@gmail.com</span>
+          </a>
         </footer>
-      </main>
+        </main>
+      </div>
 
       {/* Mobile Bottom Navigation Bar (6 items, 62px height) */}
       <nav
@@ -1139,7 +1603,10 @@ export default function App() {
         onClose={() => setProfileModal(null)}
         onRefresh={loadBundle}
         onAccountDeleted={() => {
+          clearCloudSyncMemoryCache();
           lastSyncedSigRef.current = '';
+          latestSyncTargetRef.current = null;
+          queuedSyncRef.current = false;
           autoRecoveredUidRef.current = null;
           setLastCloudSyncAt(null);
           setActiveTabState('today');
@@ -1159,6 +1626,30 @@ export default function App() {
         onManualRestore={handleManualRestore}
         onRefreshVerification={handleRefreshVerification}
         onResendVerification={handleResendVerification}
+        onOpenFeatureGuide={() => {
+          setProfileModal(null);
+          setGuideOpen(true);
+        }}
+      />
+
+      <FeatureGuideModal
+        open={guideOpen}
+        onClose={() => {
+          setStoredPreference('feature_guide_seen_v1', '1');
+          setGuideOpen(false);
+        }}
+        onOpenAiGuru={() => handleOpenAi({ mode: 'chat' })}
+        onStartFocus={() => handleStartFocus()}
+      />
+
+      <XpAndStreakModal
+        open={xpModalTab !== null}
+        activeTab={xpModalTab ?? 'xp'}
+        onChangeTab={(tab) => setXpModalTab(tab)}
+        onClose={() => setXpModalTab(null)}
+        bundle={bundle}
+        onStartFocus={() => handleStartFocus()}
+        onOpenCompete={() => setActiveTab('compete')}
       />
 
       <AstraAiDrawer
@@ -1178,6 +1669,15 @@ export default function App() {
         bundle={bundle}
         initialChapterId={focusInitialChapterId}
         initialMinutes={focusInitialMinutes}
+        onRefresh={loadBundle}
+        onCelebrate={triggerCelebration}
+      />
+
+      <FocusMiniBar
+        bundle={bundle}
+        focusModalOpen={focusOpen}
+        onExpandFocus={() => setFocusOpen(true)}
+        onJumpToToday={() => setActiveTab('today')}
         onRefresh={loadBundle}
         onCelebrate={triggerCelebration}
       />

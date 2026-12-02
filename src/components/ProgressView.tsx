@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Award, BookOpen, CheckCircle2, CheckSquare, Flame, Square, Trophy } from 'lucide-react';
+import { Award, BookOpen, CheckCircle2, CheckSquare, Clock, Flame, Lock, Square, Trophy } from 'lucide-react';
 import { EVOLUTION_TIERS } from '../engine/gamification';
 import { formatMinutesAsHours } from '../engine/roadmap';
+import { computeActivityTotals, formatStudyMinutesLabel } from '../engine/timerUtils';
 import { apiRequest } from '../lib/api';
 import type { DashboardBundle } from '../types/app';
 import { ReadinessIndicator } from './StatusBadge';
@@ -15,13 +16,16 @@ interface ProgressViewProps {
 export function ProgressView({ bundle, onRefresh, onOpenChapter }: ProgressViewProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const completedTasks = bundle.tasks.filter(
-    (t) => t.status === 'done' || t.status === 'partly_done'
-  );
-  const totalStudyMinutes = completedTasks.reduce(
-    (acc, t) => acc + (t.actualMinutes || t.plannedMinutes),
-    0
-  );
+  const activityTotals = computeActivityTotals({
+    tasks: bundle.tasks,
+    focusHistory: bundle.focusHistory,
+  });
+  const completedFocusSprints = bundle.focusHistory.filter((f) => f.status === 'completed');
+  const recentFocusSprints = completedFocusSprints.slice(0, 8);
+  const topStudiedChapters = [...bundle.chapters]
+    .filter((c) => c.studiedMinutes > 0 || c.focusSessionsCount > 0)
+    .sort((a, b) => b.studiedMinutes - a.studiedMinutes)
+    .slice(0, 6);
 
   const chaptersStartedOrDone = bundle.chapters.filter((c) => c.state !== 'not_started').length;
   const chaptersMastered = bundle.chapters.filter((c) => c.state === 'mastered').length;
@@ -61,11 +65,17 @@ export function ProgressView({ bundle, onRefresh, onOpenChapter }: ProgressViewP
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="glass-card rounded-2xl p-4 space-y-1">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Activity</div>
-          <div className="font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
-            {formatMinutesAsHours(totalStudyMinutes)}
+          <div
+            data-testid="progress-activity-hours"
+            className="font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white"
+          >
+            {formatMinutesAsHours(activityTotals.totalMinutes)}
           </div>
-          <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-            {completedTasks.length} study blocks completed
+          <div
+            data-testid="progress-activity-counts"
+            className="text-xs text-slate-600 dark:text-slate-300 tabular-nums"
+          >
+            {activityTotals.completedTaskBlocks} tasks + {activityTotals.completedFocusSessions} focus sprints completed
           </div>
         </div>
 
@@ -97,6 +107,109 @@ export function ProgressView({ bundle, onRefresh, onOpenChapter }: ProgressViewP
           </div>
           <div className="text-xs text-slate-600 dark:text-slate-300">
             Subjects with enough paper + mastery evidence
+          </div>
+        </div>
+      </section>
+
+      {/* Master Focus History & Chapter Study Hours */}
+      <section
+        data-testid="progress-focus-history"
+        className="glass-card rounded-2xl p-5 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <span className="w-9 h-9 rounded-xl bg-indigo-600/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+              <Clock className="w-5 h-5" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                Focus Sprints &amp; Chapter Study Time
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Every completed Focus Mode sprint and manual chapter log rolls into your study hours.
+              </p>
+            </div>
+          </div>
+          <span className="font-mono text-xs font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
+            {formatStudyMinutesLabel(activityTotals.focusMinutes)} in Focus Mode
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="space-y-2">
+            <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Recent Master Focus Sprints ({completedFocusSprints.length})
+            </h3>
+            {recentFocusSprints.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400 p-3 rounded-xl glass-panel-muted">
+                No completed focus sprints yet. Start a Deep Study or Pomodoro sprint from Today or Syllabus.
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl">
+                {recentFocusSprints.map((s) => (
+                  <li
+                    key={s.id}
+                    className="px-3 py-2.5 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900 dark:text-white truncate flex items-center gap-1.5">
+                        <Lock className="w-3 h-3 text-indigo-500 shrink-0" aria-hidden="true" />
+                        <span>{s.chapterTitle || 'General Focus Study'}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                        {s.mode === 'pomodoro'
+                          ? 'Pomodoro 25'
+                          : s.mode === 'sprint'
+                            ? 'Exam Sprint'
+                            : 'Deep Study'}{' '}
+                        · {s.distractionCount === 0 ? 'Zero tab switches' : `${s.distractionCount} tab switch${s.distractionCount === 1 ? '' : 'es'}`}
+                        {s.endedAt ? ` · ${s.endedAt.slice(0, 10)}` : ''}
+                      </div>
+                    </div>
+                    <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 shrink-0 tabular-nums">
+                      {formatStudyMinutesLabel(s.actualMinutes)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Most Studied Chapters
+            </h3>
+            {topStudiedChapters.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400 p-3 rounded-xl glass-panel-muted">
+                Chapter study time will appear here as soon as you finish a Focus sprint or log chapter hours.
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl">
+                {topStudiedChapters.map((ch) => (
+                  <li key={ch.chapterId}>
+                    <button
+                      type="button"
+                      onClick={() => onOpenChapter(ch.chapterId)}
+                      className="w-full px-3 py-2.5 flex items-center justify-between gap-3 text-left text-xs hover:bg-slate-50/70 dark:hover:bg-slate-900/60 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-900 dark:text-white truncate">
+                          {ch.title}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          {ch.subjectName} · {ch.focusSessionsCount} sprint
+                          {ch.focusSessionsCount === 1 ? '' : 's'}
+                          {ch.isCompleted ? ' · Completed ✓' : ''}
+                        </div>
+                      </div>
+                      <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400 shrink-0 tabular-nums">
+                        {formatStudyMinutesLabel(ch.studiedMinutes)}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         </div>
       </section>

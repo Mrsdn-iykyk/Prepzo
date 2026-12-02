@@ -38,6 +38,8 @@ export interface SubjectChapterDTO extends Record<string, unknown> {
   openMistakesTotal: number;
   resolvedMistakesTotal: number;
   checklistCompletedIds: string[];
+  studiedMinutes: number;
+  focusSessionsCount: number;
   difficulty: Difficulty;
   mastery: MasteryEvaluation;
   revision: {
@@ -180,10 +182,14 @@ export interface FocusSessionDTO {
   chapterId: string;
   chapterTitle: string;
   title: string;
+  mode: 'deep' | 'pomodoro' | 'sprint';
   targetMinutes: number;
   actualMinutes: number;
   status: 'active' | 'completed' | 'aborted';
   startedAt: string;
+  pausedAt: string | null;
+  pausedSeconds: number;
+  distractionCount: number;
   endedAt: string | null;
 }
 
@@ -257,6 +263,7 @@ export interface DashboardBundle {
     boardCode: string;
     timezone: string;
     age: number;
+    school: string;
     mathVariant: string;
     englishCourse: string;
     bengaliCourse: string;

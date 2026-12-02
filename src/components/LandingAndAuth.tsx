@@ -14,7 +14,7 @@ import {
   Sparkles,
   Sun,
 } from 'lucide-react';
-import { apiRequest, setStoredPreference, setStoredToken } from '../lib/api';
+import { apiRequest, getStoredPreference, setStoredPreference, setStoredToken } from '../lib/api';
 import type { ThemeMode } from '../lib/theme';
 import { validateAuthPasswords } from '../engine/authValidation';
 import {
@@ -48,7 +48,15 @@ export function LandingAndAuth({
   onOpenGuestAi,
   initialMode = 'landing',
 }: LandingAndAuthProps) {
-  const [mode, setMode] = useState<AuthMode>(initialMode);
+  const [mode, setModeState] = useState<AuthMode>(() => {
+    if (initialMode !== 'landing') return initialMode;
+    const saved = getStoredPreference('auth_mode', 'landing');
+    return saved === 'login' || saved === 'register' || saved === 'reset' ? saved : 'landing';
+  });
+  const setMode = (next: AuthMode) => {
+    setModeState(next);
+    setStoredPreference('auth_mode', next);
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
@@ -82,7 +90,13 @@ export function LandingAndAuth({
     { id: 'subj-eng', label: 'English (184)' },
     { id: 'subj-ben', label: 'Bengali (005)' },
     { id: 'subj-sst', label: 'Social Science (087)' },
-    { id: 'subj-agri', label: 'Agriculture (408) · Skill Subject' },
+    { id: 'subj-it', label: 'Information Technology (402) · Skill' },
+    { id: 'subj-ai', label: 'Artificial Intelligence (417) · Skill' },
+    { id: 'subj-sanskrit', label: 'Sanskrit (122 · शेमुषी) · Language' },
+    { id: 'subj-hindi-a', label: 'Hindi Course A (002) · Language' },
+    { id: 'subj-hindi-b', label: 'Hindi Course B (085) · Language' },
+    { id: 'subj-ca', label: 'Computer Applications (165) · Skill' },
+    { id: 'subj-agri', label: 'Agriculture (408) · Skill' },
   ];
 
   function toggleRegisterSubject(id: string) {
@@ -498,7 +512,7 @@ export function LandingAndAuth({
                     className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-base text-slate-900 dark:text-white"
                   />
                   <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    No phone number, home address, or school name is collected.
+                    No phone number or home address is required. School name can optionally be added later in your Profile.
                   </p>
                 </div>
 
@@ -799,18 +813,20 @@ export function LandingAndAuth({
       <main id="top" className="max-w-6xl mx-auto px-4 sm:px-6 py-10 sm:py-16 space-y-16">
         {/* Split Hero */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-          <div className="lg:col-span-6 flex flex-col justify-center">
+          <div className="lg:col-span-6 flex flex-col justify-center animate-rise-in">
             <p className="text-sm font-semibold text-indigo-600 dark:text-indigo-400 tracking-normal inline-flex items-center gap-1.5">
               <Sparkles className="w-4 h-4" aria-hidden="true" />
-              <span>CBSE Class 10 · 2026–27 Board AI Planner</span>
+              <span>CBSE Class 10 · 2026–27 Board AI Planner &amp; Personal Tuition</span>
             </p>
             <h1 className="mt-2 font-display text-3xl sm:text-5xl font-extrabold text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
               What should I study now, and{' '}
               <span className="gradient-text">why?</span>
             </h1>
             <p className="mt-4 text-base sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
-              Aim for 100% across all 5 subjects with complete NCERT chapters, scientific mastery
-              roadmaps, spaced revision, unlimited AI Guru uploads, and two-way voice tutoring.
+              Master all 12 CBSE Core &amp; Optional NCERT subjects (Math, Science, IT 402, AI 417,
+              Sanskrit 122, Hindi A/B, Computer 165, Agriculture 408) with{' '}
+              <strong className="text-slate-900 dark:text-white">AI Guru</strong> — send unlimited
+              images &amp; PDFs and talk two-way like your own personal tuition teacher.
             </p>
 
             {error && (
@@ -828,7 +844,7 @@ export function LandingAndAuth({
                   className="min-h-[46px] px-5 py-3 rounded-xl btn-vibrant font-semibold text-sm inline-flex items-center gap-2"
                 >
                   <Sparkles className="w-4 h-4" aria-hidden="true" />
-                  <span>Talk to AI Guru (Voice &amp; Uploads)</span>
+                  <span>Talk to AI Guru (Unlimited Images &amp; PDFs)</span>
                 </button>
               )}
               <button
@@ -859,16 +875,16 @@ export function LandingAndAuth({
             </div>
 
             <div className="mt-6 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
-              <span>Full 5-subject NCERT syllabus</span>
+              <span>12 Core &amp; Optional NCERT subjects</span>
               <span aria-hidden="true">·</span>
-              <span>Unlimited file &amp; PDF uploads</span>
+              <span>Unlimited photos, PDFs &amp; worksheets</span>
               <span aria-hidden="true">·</span>
-              <span>Two-way Neural Voice AI Guru</span>
+              <span>Talk two-way like a personal tuition teacher</span>
             </div>
           </div>
 
           {/* Interactive Glassmorphism Product Preview */}
-          <div className="lg:col-span-6 glass-card card-interactive rounded-2xl p-5 sm:p-6 flex flex-col justify-between">
+          <div className="lg:col-span-6 glass-card card-interactive animate-rise-in stagger-1 rounded-2xl p-5 sm:p-6 flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800/80">
                 <div>
@@ -931,9 +947,37 @@ export function LandingAndAuth({
           </div>
         </section>
 
+        {/* AI Guru Personal Tuition Showcase */}
+        <section className="glass-card card-interactive animate-rise-in stagger-2 rounded-2xl p-5 sm:p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-5">
+          <div className="space-y-1.5 max-w-2xl">
+            <p className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 inline-flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>AI GURU · YOUR PERSONAL TUITION TEACHER</span>
+            </p>
+            <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
+              Send unlimited photos &amp; PDFs. Ask questions like talking to your tutor.
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              Snap handwritten notebook pages, upload full NCERT/sample paper PDFs or screenshots
+              with zero upload caps, and speak naturally via two-way voice until you genuinely
+              understand every step.
+            </p>
+          </div>
+          {onOpenGuestAi && (
+            <button
+              type="button"
+              onClick={onOpenGuestAi}
+              className="min-h-[46px] px-5 py-3 rounded-xl btn-vibrant text-sm font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-2"
+            >
+              <Sparkles className="w-4 h-4" aria-hidden="true" />
+              <span>Open AI Guru Free</span>
+            </button>
+          )}
+        </section>
+
         {/* How it works */}
         <section id="how-it-works" className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <div className="glass-card card-interactive rounded-2xl p-5">
+          <div className="glass-card card-interactive animate-rise-in stagger-2 rounded-2xl p-5">
             <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500/20 to-sky-500/20 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
               <Calendar className="w-5 h-5" aria-hidden="true" />
             </span>
@@ -945,33 +989,33 @@ export function LandingAndAuth({
               at 85% and keeps one light half-day each week.
             </p>
           </div>
-          <div id="engine" className="glass-card card-interactive rounded-2xl p-5">
+          <div id="engine" className="glass-card card-interactive animate-rise-in stagger-3 rounded-2xl p-5">
             <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-500/20 to-indigo-500/20 text-violet-600 dark:text-violet-400 flex items-center justify-center">
               <Clock className="w-5 h-5" aria-hidden="true" />
             </span>
             <h2 className="mt-3 font-display text-lg font-bold text-slate-900 dark:text-white">
-              2. Guided mastery roadmap
+              2. Guided mastery &amp; Focus cockpit
             </h2>
             <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              Start any chapter as New (One-Shot or NCERT), Studied, or Revision—then progress
-              through Concept Checks, 20+ PYQs, editable spaced dates, and AI quizzes.
+              Start any chapter (Core + IT 402, AI 417, Sanskrit 122, Hindi A/B, Computer 165,
+              Agriculture 408), lock in Focus sprints with background alerts, and build real evidence.
             </p>
           </div>
-          <div id="privacy" className="glass-card card-interactive rounded-2xl p-5">
+          <div id="privacy" className="glass-card card-interactive animate-rise-in stagger-4 rounded-2xl p-5">
             <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500/20 to-teal-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
               <ShieldCheck className="w-5 h-5" aria-hidden="true" />
             </span>
             <h2 className="mt-3 font-display text-lg font-bold text-slate-900 dark:text-white">
-              3. Built for minors’ safety
+              3. Built for minors’ safety &amp; sync
             </h2>
             <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              Guardian email consent at sign-up, zero ads or third-party trackers, one-click JSON
-              export, and full account deletion at any time.
+              Guardian email consent at sign-up, real-time Firebase cloud sync, zero ads or
+              third-party trackers, one-click export, and full deletion anytime.
             </p>
           </div>
         </section>
 
-        <footer className="pt-8 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
+        <footer className="pt-8 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-slate-600 dark:text-slate-400">
           <div className="flex items-center gap-2">
             <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>
@@ -979,7 +1023,16 @@ export function LandingAndAuth({
               reflect recent study evidence and never predict board marks.
             </span>
           </div>
-          <span>Sample 2027 CBSE dates included — verify on cbse.gov.in</span>
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <a
+              href="mailto:mr.sdn29102010@gmail.com"
+              className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+            >
+              Contact &amp; remarks: mr.sdn29102010@gmail.com
+            </a>
+            <span aria-hidden="true">·</span>
+            <span>Sample 2027 CBSE dates included — verify on cbse.gov.in</span>
+          </div>
         </footer>
       </main>
     </div>

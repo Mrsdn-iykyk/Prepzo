@@ -154,12 +154,27 @@ function getTokenFromRequest(req: Request): string {
   return cookies[COOKIE_NAME] || '';
 }
 
-function setSessionCookie(res: Response, token: string): void {
+function isHttpsRequest(req: Request): boolean {
+  return Boolean(req.secure || req.headers['x-forwarded-proto'] === 'https');
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const isHttps = isHttpsRequest(req);
   res.cookie(COOKIE_NAME, token, {
     httpOnly: true,
-    sameSite: 'lax',
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: isHttps,
     path: '/',
     maxAge: 14 * 24 * 60 * 60 * 1000,
+  });
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const isHttps = isHttpsRequest(req);
+  res.clearCookie(COOKIE_NAME, {
+    path: '/',
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: isHttps,
   });
 }
 
@@ -245,7 +260,7 @@ async function createApp() {
     }
     try {
       const result = store.registerUser(parsed.data);
-      setSessionCookie(res, result.token);
+      setSessionCookie(req, res, result.token);
       res.status(201).json({ userId: result.userId, role: result.role, token: result.token });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
@@ -281,7 +296,7 @@ async function createApp() {
       res.status(401).json({ error: 'Invalid email or password.' });
       return;
     }
-    setSessionCookie(res, result.token);
+    setSessionCookie(req, res, result.token);
     res.json({ userId: result.userId, role: result.role, token: result.token });
   });
 
@@ -294,7 +309,7 @@ async function createApp() {
       res.status(500).json({ error: 'Demo account unavailable.' });
       return;
     }
-    setSessionCookie(res, result.token);
+    setSessionCookie(req, res, result.token);
     res.json({ userId: result.userId, role: result.role, token: result.token });
   });
 
@@ -316,7 +331,7 @@ async function createApp() {
         email: verified.email,
         nickname: nicknameHint || verified.name,
       });
-      setSessionCookie(res, result.token);
+      setSessionCookie(req, res, result.token);
       res.json({
         userId: result.userId,
         role: result.role,
@@ -334,7 +349,7 @@ async function createApp() {
   app.post('/api/auth/logout', (req, res) => {
     const token = getTokenFromRequest(req);
     if (token) store.logoutToken(token);
-    res.clearCookie(COOKIE_NAME, { path: '/' });
+    clearSessionCookie(req, res);
     res.json({ ok: true });
   });
 
@@ -377,7 +392,7 @@ async function createApp() {
       const bundle = store.getUserDashboardBundle(req.authUser!.userId);
       res.json(bundle);
     } catch {
-      res.clearCookie(COOKIE_NAME, { path: '/' });
+      clearSessionCookie(req, res);
       res.status(401).json({ error: 'Authentication required.' });
     }
   });
@@ -406,6 +421,9 @@ async function createApp() {
       .object({
         nickname: z.string().min(1).max(60).optional(),
         avatarColor: z.string().min(4).max(20).optional(),
+        age: z.number().int().min(10).max(25).optional(),
+        classLevel: z.string().min(2).max(30).optional(),
+        school: z.string().max(120).optional(),
         mathVariant: z.enum(['Standard', 'Basic']).optional(),
         englishCourse: z.string().min(1).max(80).optional(),
         bengaliCourse: z.string().min(1).max(80).optional(),
@@ -496,7 +514,7 @@ async function createApp() {
           sourceNote: z.string().optional(),
         })
       )
-      .max(20)
+      .max(25)
       .optional(),
     availability: z
       .array(
@@ -508,12 +526,13 @@ async function createApp() {
       )
       .max(7)
       .optional(),
-    chapterProgress: z.array(z.any()).max(250).optional(),
+    chapterProgress: z.array(z.any()).max(350).optional(),
     studyGoals: z.array(z.any()).max(100).optional(),
     paperScores: z.array(z.any()).max(100).optional(),
     mistakes: z.array(z.any()).max(200).optional(),
-    completedFinalPrepKeys: z.array(z.string().max(100)).max(100).optional(),
+    completedFinalPrepKeys: z.array(z.string().max(100)).max(150).optional(),
     pinnedTasks: z.array(z.any()).max(100).optional(),
+    focusHistory: z.array(z.any()).max(40).optional(),
   });
 
   app.post('/api/cloud/restore', requireAuth, (req: AuthedRequest, res) => {
@@ -738,6 +757,7 @@ async function createApp() {
     lectureOrNcertDone: z.boolean().optional(),
     samplePaperDone: z.boolean().optional(),
     markCompleted: z.boolean().optional(),
+    studiedMinutesToAdd: z.number().int().min(0).max(600).optional(),
   });
 
   app.patch('/api/chapters/:id/roadmap', requireAuth, (req: AuthedRequest, res) => {
@@ -854,6 +874,7 @@ async function createApp() {
     chapterId: z.string().min(1),
     title: z.string().max(160).optional(),
     targetMinutes: z.number().int().min(10).max(180).default(45),
+    mode: z.enum(['deep', 'pomodoro', 'sprint']).optional(),
   });
 
   app.post('/api/focus/start', requireAuth, (req: AuthedRequest, res) => {
@@ -870,10 +891,49 @@ async function createApp() {
     }
   });
 
+  app.post('/api/focus/pause', requireAuth, (req: AuthedRequest, res) => {
+    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : '';
+    if (!sessionId) {
+      res.status(400).json({ error: 'sessionId is required.' });
+      return;
+    }
+    try {
+      const session = store.pauseOrResumeFocusSession(req.authUser!.userId, sessionId, 'pause');
+      res.json({ ok: true, session });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Could not pause focus session.' });
+    }
+  });
+
+  app.post('/api/focus/resume', requireAuth, (req: AuthedRequest, res) => {
+    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : '';
+    if (!sessionId) {
+      res.status(400).json({ error: 'sessionId is required.' });
+      return;
+    }
+    try {
+      const session = store.pauseOrResumeFocusSession(req.authUser!.userId, sessionId, 'resume');
+      res.json({ ok: true, session });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Could not resume focus session.' });
+    }
+  });
+
+  app.post('/api/focus/distraction', requireAuth, (req: AuthedRequest, res) => {
+    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : '';
+    if (!sessionId) {
+      res.status(400).json({ error: 'sessionId is required.' });
+      return;
+    }
+    const result = store.recordFocusDistraction(req.authUser!.userId, sessionId);
+    res.json({ ok: true, ...result });
+  });
+
   const focusCompleteSchema = z.object({
     sessionId: z.string().min(1),
     actualMinutes: z.number().int().min(0).max(240).optional(),
     aborted: z.boolean().optional(),
+    distractionCount: z.number().int().min(0).max(500).optional(),
   });
 
   app.post('/api/focus/complete', requireAuth, (req: AuthedRequest, res) => {
@@ -1531,7 +1591,7 @@ async function createApp() {
 
   app.delete('/api/account', requireAuth, (req: AuthedRequest, res) => {
     store.deleteAccount(req.authUser!.userId);
-    res.clearCookie(COOKIE_NAME, { path: '/' });
+    clearSessionCookie(req, res);
     res.json({ ok: true });
   });
 

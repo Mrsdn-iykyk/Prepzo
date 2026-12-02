@@ -46,6 +46,7 @@ test('Enforces strict keys, identity integrity, ID regex bounds, and validated p
   assert.match(rulesContent, /profileMap\.mathVariant in \['standard', 'basic'\]/);
   assert.match(rulesContent, /'completedFinalPrepKeys'/);
   assert.match(rulesContent, /'pinnedTasks'/);
+  assert.match(rulesContent, /'focusHistory'/);
 });
 
 test('Enforces request.time and immutable ownership/createdAt timestamps', () => {
@@ -60,4 +61,10 @@ test('Test connection doc permits only get for signed-in users and blocks list/w
     rulesContent,
     /match \/test\/connection\s*\{\s*allow get: if isSignedIn\(\);\s*allow list, create, update, delete: if false;\s*\}/
   );
+});
+
+test('Supports full 12-subject enrollment headroom (up to 350 chapters & 25 exams) while enforcing list upper bounds', () => {
+  assert.match(rulesContent, /data\.chapterProgress\.size\(\) <= 350/);
+  assert.match(rulesContent, /data\.exams\.size\(\) <= 25/);
+  assert.match(rulesContent, /data\.completedFinalPrepKeys\.size\(\) <= 150/);
 });

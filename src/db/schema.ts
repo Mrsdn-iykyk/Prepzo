@@ -395,10 +395,14 @@ CREATE TABLE IF NOT EXISTS focus_sessions (
   subject_id TEXT NOT NULL,
   chapter_id TEXT NOT NULL,
   title TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'deep',
   target_minutes INTEGER NOT NULL DEFAULT 25,
   actual_minutes INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'active', -- 'active' | 'completed' | 'aborted'
   started_at TEXT NOT NULL,
+  paused_at TEXT,
+  paused_seconds INTEGER NOT NULL DEFAULT 0,
+  distraction_count INTEGER NOT NULL DEFAULT 0,
   ended_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_focus_sessions_user ON focus_sessions(user_id, started_at);
@@ -432,6 +436,7 @@ export function initializeSchema(db: DatabaseSync): void {
   ensureColumn(db, 'profiles', 'longest_streak', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'profiles', 'last_study_date', 'TEXT');
   ensureColumn(db, 'profiles', 'streak_freezes', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'profiles', 'school', "TEXT NOT NULL DEFAULT ''");
 
   ensureColumn(db, 'chapter_progress', 'entry_path', 'TEXT');
   ensureColumn(db, 'chapter_progress', 'study_mode', 'TEXT');
@@ -439,7 +444,13 @@ export function initializeSchema(db: DatabaseSync): void {
   ensureColumn(db, 'chapter_progress', 'sample_paper_done', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'chapter_progress', 'is_completed', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'chapter_progress', 'completed_topics_json', `TEXT NOT NULL DEFAULT '[]'`);
+  ensureColumn(db, 'chapter_progress', 'studied_minutes', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'chapter_progress', 'focus_sessions_count', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'study_goals', 'priority', "TEXT NOT NULL DEFAULT 'normal'");
+  ensureColumn(db, 'focus_sessions', 'mode', "TEXT NOT NULL DEFAULT 'deep'");
+  ensureColumn(db, 'focus_sessions', 'paused_at', 'TEXT');
+  ensureColumn(db, 'focus_sessions', 'paused_seconds', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'focus_sessions', 'distraction_count', 'INTEGER NOT NULL DEFAULT 0');
 
   ensureColumn(db, 'mistakes', 'is_unsolved', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'mistakes', 'image_data_url', 'TEXT');

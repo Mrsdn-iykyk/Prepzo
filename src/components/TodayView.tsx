@@ -30,11 +30,14 @@ import { ChapterStateIndicator, TaskStatusIndicator } from './StatusBadge';
 import type { AiDrawerTriggerOptions } from './AstraAiDrawer';
 import { DailyHeaderTracker } from './DailyHeaderTracker';
 import { ExamCountdownWidget } from './ExamCountdownWidget';
+import { StudyWidgetsStrip } from './StudyWidgetsStrip';
 
 interface TodayViewProps {
   bundle: DashboardBundle;
   onRefresh: () => Promise<void>;
   onOpenChapter: (chapterId: string) => void;
+  onOpenSyllabus?: () => void;
+  onOpenXpModal?: (tab: 'xp' | 'streak' | 'prizes') => void;
   onOpenExams: () => void;
   onOpenCompete: () => void;
   onOpenPractice: () => void;
@@ -66,6 +69,8 @@ export function TodayView({
   bundle,
   onRefresh,
   onOpenChapter,
+  onOpenSyllabus,
+  onOpenXpModal,
   onOpenExams,
   onOpenCompete,
   onOpenPractice,
@@ -620,44 +625,64 @@ export function TodayView({
         />
       </header>
 
-      {/* Quick AI Guru Bar */}
+      <StudyWidgetsStrip
+        bundle={bundle}
+        onStartFocus={onStartFocus}
+        onOpenXpModal={(tab) => onOpenXpModal?.(tab)}
+        onOpenSyllabus={() => onOpenSyllabus?.()}
+        onOpenPractice={onOpenPractice}
+        onOpenRevisions={() => setSubTab('revisions')}
+      />
+
+      {/* Quick AI Guru Bar — Personal Tuition Teacher */}
       <form
         onSubmit={handleQuickAiAsk}
-        className="glass-card border-indigo-500/25 dark:border-indigo-500/30 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
+        className="glass-card card-interactive animate-rise-in border-indigo-500/25 dark:border-indigo-500/30 rounded-2xl p-3.5 sm:p-4 space-y-2.5"
       >
-        <div className="flex items-center gap-2.5 flex-1 min-w-0">
-          <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 via-violet-600 to-sky-500 text-white flex items-center justify-center shrink-0 shadow-sm">
-            <Sparkles className="w-4 h-4" aria-hidden="true" />
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-semibold text-indigo-700 dark:text-indigo-300 inline-flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>AI Guru · Unlimited Personal Tuition Teacher</span>
           </span>
-          <input
-            type="text"
-            value={quickAiInput}
-            onChange={(e) => setQuickAiInput(e.target.value)}
-            placeholder="Ask AI Guru, upload files, or talk…"
-            aria-label="Ask AI Guru"
-            className="flex-1 min-w-0 min-h-[40px] bg-transparent text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
-          />
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            Send unlimited photos, handwritten notes &amp; PDFs · Two-way voice chat
+          </span>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="submit"
-            className="min-h-[40px] px-4 rounded-xl btn-vibrant text-xs font-semibold"
-          >
-            Ask AI Guru
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              onOpenAi({
-                mode: 'quiz',
-                chapterId: firstActionableTask?.chapterId ?? weakChapters[0]?.chapterId ?? null,
-                quizMode: 'concept_check',
-              })
-            }
-            className="min-h-[40px] px-3.5 rounded-xl glass-panel-muted text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-400 press-scale"
-          >
-            AI Quiz
-          </button>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          <div className="flex items-center gap-2.5 flex-1 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 via-violet-600 to-sky-500 text-white flex items-center justify-center shrink-0 shadow-sm">
+              <Sparkles className="w-4 h-4" aria-hidden="true" />
+            </span>
+            <input
+              type="text"
+              value={quickAiInput}
+              onChange={(e) => setQuickAiInput(e.target.value)}
+              placeholder="Ask AI Guru anything, attach unlimited images/PDFs, or talk hands-free…"
+              aria-label="Ask AI Guru"
+              className="flex-1 min-w-0 min-h-[40px] bg-transparent text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
+            />
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="submit"
+              className="min-h-[40px] px-4 rounded-xl btn-vibrant text-xs font-semibold"
+            >
+              Ask AI Guru
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onOpenAi({
+                  mode: 'quiz',
+                  chapterId: firstActionableTask?.chapterId ?? weakChapters[0]?.chapterId ?? null,
+                  quizMode: 'concept_check',
+                })
+              }
+              className="min-h-[40px] px-3.5 rounded-xl glass-panel-muted text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-400 press-scale"
+            >
+              AI Quiz
+            </button>
+          </div>
         </div>
       </form>
 

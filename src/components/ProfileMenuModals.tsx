@@ -1,9 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   Bell,
+  BellRing,
   Calendar,
+  Check,
   Cloud,
+  Copy,
   Download,
+  Mail,
   Moon,
   RefreshCw,
   ShieldCheck,
@@ -15,6 +19,13 @@ import {
 } from 'lucide-react';
 import { apiRequest, clearAllLocalAppStorage, getStoredPreference } from '../lib/api';
 import type { ThemeMode } from '../lib/theme';
+import {
+  getNotificationPermission,
+  isBackgroundAlertsEnabled,
+  isNotificationSupported,
+  requestTimerNotificationPermission,
+  setBackgroundAlertsEnabled,
+} from '../lib/timerNotifications';
 import type { DashboardBundle, ProfileModalTab } from '../types/app';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 import { auth, formatFirebaseClientError, isFirebaseApiKeyError } from '../firebase/config';
@@ -43,6 +54,7 @@ interface ProfileMenuModalsProps {
   onManualRestore?: () => Promise<void>;
   onRefreshVerification?: () => Promise<void>;
   onResendVerification?: () => Promise<void>;
+  onOpenFeatureGuide?: () => void;
 }
 
 const SAMPLE_IMPORT_JSON = JSON.stringify(
@@ -96,6 +108,7 @@ export function ProfileMenuModals({
   onManualRestore,
   onRefreshVerification,
   onResendVerification,
+  onOpenFeatureGuide,
 }: ProfileMenuModalsProps) {
   const [exams, setExams] = useState(
     bundle.exams.map((e) => ({
@@ -106,6 +119,10 @@ export function ProfileMenuModals({
     }))
   );
   const [nickname, setNickname] = useState(bundle.profile.nickname);
+  const [age, setAge] = useState(String(bundle.profile.age ?? 15));
+  const [classLevel, setClassLevel] = useState(bundle.profile.classLevel || 'Class 10');
+  const [school, setSchool] = useState(bundle.profile.school || '');
+  const [avatarColor, setAvatarColor] = useState(bundle.profile.avatarColor || '#3D4EE8');
   const [mathVariant, setMathVariant] = useState<'Standard' | 'Basic'>(
     bundle.profile.mathVariant === 'Basic' ? 'Basic' : 'Standard'
   );
@@ -113,6 +130,11 @@ export function ProfileMenuModals({
 
   const [confirmDeleteText, setConfirmDeleteText] = useState('');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+
+  // Background timer notifications & developer contact copy state
+  const [bgAlertsEnabled, setBgAlertsEnabled] = useState(() => isBackgroundAlertsEnabled());
+  const [notifPermission, setNotifPermission] = useState(() => getNotificationPermission());
+  const [copiedEmail, setCopiedEmail] = useState(false);
 
   // Admin state
   const [adminJson, setAdminJson] = useState(SAMPLE_IMPORT_JSON);
@@ -131,6 +153,12 @@ export function ProfileMenuModals({
 
   useEffect(() => {
     setSelectedSubjectIds(bundle.selectedSubjectIds);
+    setNickname(bundle.profile.nickname);
+    setAge(String(bundle.profile.age ?? 15));
+    setClassLevel(bundle.profile.classLevel || 'Class 10');
+    setSchool(bundle.profile.school || '');
+    setAvatarColor(bundle.profile.avatarColor || '#3D4EE8');
+    setMathVariant(bundle.profile.mathVariant === 'Basic' ? 'Basic' : 'Standard');
     setExams(
       bundle.exams.map((e) => ({
         subjectId: e.subjectId,
@@ -139,7 +167,7 @@ export function ProfileMenuModals({
         targetScore: e.targetScore,
       }))
     );
-  }, [bundle.exams, bundle.selectedSubjectIds]);
+  }, [bundle.exams, bundle.profile, bundle.selectedSubjectIds]);
 
   useEffect(() => {
     if (activeTab === 'admin' && bundle.user.role === 'admin') {
@@ -203,12 +231,23 @@ export function ProfileMenuModals({
     setBusy(true);
     setErr(null);
     setMsg(null);
+    const parsedAge = Number.parseInt(age, 10);
+    const safeAge = Number.isNaN(parsedAge) ? 15 : Math.max(10, Math.min(25, parsedAge));
     try {
       await apiRequest('/api/onboarding', {
         method: 'POST',
-        body: { profile: { nickname, mathVariant } },
+        body: {
+          profile: {
+            nickname: nickname.trim(),
+            age: safeAge,
+            classLevel: classLevel.trim() || 'Class 10',
+            school: school.trim(),
+            avatarColor,
+            mathVariant,
+          },
+        },
       });
-      setMsg('Profile updated.');
+      setMsg('Student profile updated and synced.');
       await onRefresh();
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'Could not update profile.');
@@ -331,7 +370,7 @@ export function ProfileMenuModals({
       aria-label="Account and configuration panel"
       className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
     >
-      <div className="w-full max-w-2xl glass-card rounded-2xl p-6 space-y-5 my-auto max-h-[90vh] overflow-y-auto shadow-2xl">
+      <div className="w-full max-w-2xl glass-card animate-modal-in rounded-2xl p-6 space-y-5 my-auto max-h-[90vh] overflow-y-auto shadow-2xl">
         <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
           <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2 capitalize">
             {activeTab === 'exams' && <Calendar className="w-5 h-5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />}
@@ -478,56 +517,193 @@ export function ProfileMenuModals({
 
         {activeTab === 'profile' && (
           <form onSubmit={saveProfile} className="space-y-4">
+            {/* Student Snapshot Card */}
+            <div className="p-4 rounded-2xl glass-panel-muted flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <span
+                  className="w-12 h-12 rounded-2xl text-white text-lg font-extrabold flex items-center justify-center shrink-0 shadow-sm"
+                  style={{ backgroundColor: avatarColor }}
+                >
+                  {(nickname || bundle.profile.nickname).slice(0, 1).toUpperCase()}
+                </span>
+                <div className="min-w-0">
+                  <div className="font-display text-base font-bold text-slate-900 dark:text-white truncate">
+                    {nickname || bundle.profile.nickname}
+                  </div>
+                  <div className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                    {classLevel} · {bundle.profile.boardCode}
+                    {school.trim() ? ` · ${school.trim()}` : ''}
+                  </div>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="px-2.5 py-1.5 rounded-xl bg-white/70 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80">
+                  <div className="font-mono text-xs font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                    {bundle.gamification.totalXp} XP
+                  </div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                    Lv.{bundle.gamification.level}
+                  </div>
+                </div>
+                <div className="px-2.5 py-1.5 rounded-xl bg-white/70 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80">
+                  <div className="font-mono text-xs font-bold text-amber-600 dark:text-amber-400 tabular-nums">
+                    {bundle.gamification.streakDays}d
+                  </div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">Streak</div>
+                </div>
+                <div className="px-2.5 py-1.5 rounded-xl bg-white/70 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80">
+                  <div className="font-mono text-xs font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                    {bundle.syllabusProgress.overallCompletionPercent}%
+                  </div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">Syllabus</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <label htmlFor="profile-nickname" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Student name / nickname
+                </label>
+                <input
+                  id="profile-nickname"
+                  type="text"
+                  required
+                  maxLength={60}
+                  value={nickname}
+                  onChange={(e) => setNickname(e.target.value)}
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="profile-age" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Age (10–25)
+                </label>
+                <input
+                  id="profile-age"
+                  type="number"
+                  min={10}
+                  max={25}
+                  required
+                  value={age}
+                  onChange={(e) => setAge(e.target.value)}
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="profile-class" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Class
+                </label>
+                <select
+                  id="profile-class"
+                  value={classLevel}
+                  onChange={(e) => setClassLevel(e.target.value)}
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-sm bg-white dark:bg-slate-900"
+                >
+                  <option value="Class 10">Class 10 (CBSE Board)</option>
+                  <option value="Class 9">Class 9</option>
+                  <option value="Class 11">Class 11</option>
+                  <option value="Class 12">Class 12</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="profile-math" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Mathematics course variant
+                </label>
+                <select
+                  id="profile-math"
+                  value={mathVariant}
+                  onChange={(e) => setMathVariant(e.target.value as 'Standard' | 'Basic')}
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-sm bg-white dark:bg-slate-900"
+                >
+                  <option value="Standard">Mathematics Standard (041)</option>
+                  <option value="Basic">Mathematics Basic (241)</option>
+                </select>
+              </div>
+            </div>
+
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Nickname</label>
+              <label htmlFor="profile-school" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                School name (optional)
+              </label>
               <input
+                id="profile-school"
                 type="text"
-                required
-                value={nickname}
-                onChange={(e) => setNickname(e.target.value)}
+                maxLength={120}
+                value={school}
+                onChange={(e) => setSchool(e.target.value)}
+                placeholder="e.g. Kendriya Vidyalaya / Delhi Public School"
                 className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
               />
             </div>
+
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                Mathematics course variant
-              </label>
-              <select
-                value={mathVariant}
-                onChange={(e) => setMathVariant(e.target.value as 'Standard' | 'Basic')}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-sm bg-white dark:bg-slate-900"
-              >
-                <option value="Standard">Mathematics Standard (041)</option>
-                <option value="Basic">Mathematics Basic (241)</option>
-              </select>
+              <span className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                Profile avatar accent
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {['#3D4EE8', '#059669', '#7C3AED', '#D97706', '#E11D48', '#0284C7'].map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    aria-label={`Select avatar color ${color}`}
+                    onClick={() => setAvatarColor(color)}
+                    className={`w-8 h-8 rounded-full border-2 transition-transform ${
+                      avatarColor === color
+                        ? 'border-slate-900 dark:border-white scale-110'
+                        : 'border-transparent opacity-80 hover:opacity-100'
+                    }`}
+                    style={{ backgroundColor: color }}
+                  />
+                ))}
+              </div>
             </div>
+
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300">
-              Class: {bundle.profile.classLevel} · Board: {bundle.profile.boardCode} · Age:{' '}
-              {bundle.profile.age} · Timezone: {bundle.profile.timezone}
+              Account: {bundle.user.email} · Board: {bundle.profile.boardCode} · Timezone:{' '}
+              {bundle.profile.timezone} · Focus Time: {bundle.gamification.focusMinutesTotal}m
             </div>
             <button
               type="submit"
               disabled={busy}
-              className="min-h-[44px] px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold"
+              data-testid="save-profile-btn"
+              className="min-h-[44px] px-5 py-2 rounded-xl btn-vibrant text-sm font-semibold"
             >
-              Save profile
+              {busy ? 'Saving…' : 'Save profile'}
             </button>
           </form>
         )}
 
         {activeTab === 'notifications' && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">
                 In-app notices ({bundle.notifications.filter((n) => !n.isRead).length} unread)
               </span>
-              <button
-                type="button"
-                onClick={() => savePreferences(true)}
-                className="min-h-[40px] px-3 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
-              >
-                Mark all read
-              </button>
+              <div className="flex items-center gap-2">
+                {onOpenFeatureGuide && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenFeatureGuide();
+                    }}
+                    className="min-h-[38px] px-3 rounded-xl btn-vibrant text-xs font-semibold"
+                  >
+                    Open App Guide
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => savePreferences(true)}
+                  className="min-h-[40px] px-3 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                >
+                  Mark all read
+                </button>
+              </div>
             </div>
             <ul className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl">
               {bundle.notifications.length === 0 ? (
@@ -546,6 +722,62 @@ export function ProfileMenuModals({
                 ))
               )}
             </ul>
+
+            <div className="p-4 rounded-xl border border-indigo-500/30 bg-indigo-50/40 dark:bg-indigo-950/20 space-y-2.5">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                    <BellRing className="w-4 h-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+                    <span>Background Timer Notifications &amp; Chime</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                    Get a gentle alert when Focus Mode or a study timer keeps running in the background or finishes, plus live countdown in the browser tab.
+                  </p>
+                </div>
+                <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                  {notifPermission === 'granted'
+                    ? 'Allowed'
+                    : notifPermission === 'denied'
+                      ? 'Blocked in browser'
+                      : notifPermission === 'unsupported'
+                        ? 'Tab-only'
+                        : 'Not asked'}
+                </span>
+              </div>
+
+              <label className="flex items-center justify-between text-xs min-h-[38px]">
+                <span>Enable background timer alerts</span>
+                <input
+                  type="checkbox"
+                  checked={bgAlertsEnabled}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setBgAlertsEnabled(next);
+                    setBackgroundAlertsEnabled(next);
+                  }}
+                  className="w-4 h-4 accent-indigo-600"
+                />
+              </label>
+
+              {isNotificationSupported() && notifPermission !== 'granted' && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const status = await requestTimerNotificationPermission();
+                    setNotifPermission(status);
+                    if (status === 'granted') {
+                      setBgAlertsEnabled(true);
+                      setBackgroundAlertsEnabled(true);
+                      setMsg('Background browser notifications enabled.');
+                    }
+                  }}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Allow browser notifications</span>
+                </button>
+              )}
+            </div>
 
             <div className="pt-2 space-y-2.5">
               <h3 className="text-xs font-semibold text-slate-900 dark:text-white">Quiet hours &amp; switches</h3>
@@ -773,6 +1005,46 @@ export function ProfileMenuModals({
                   <strong>Android Play Store (.apk / .aab):</strong> Paste your published HTTPS URL into <strong>PWABuilder.com</strong>, select Android (Trusted Web Activity), download the signed <code className="font-mono">.aab</code> / <code className="font-mono">.apk</code> + <code className="font-mono">assetlinks.json</code>, and upload to Google Play Console.
                 </li>
               </ol>
+            </div>
+
+            <div className="p-4 rounded-xl border border-indigo-500/30 bg-indigo-50/40 dark:bg-indigo-950/20 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                  <Mail className="w-4 h-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+                  <span>Feedback, Changes &amp; Developer Contact</span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                  Have suggestions, bug reports, or feature requests? Email{' '}
+                  <a
+                    href="mailto:mr.sdn29102010@gmail.com"
+                    className="font-mono font-semibold text-indigo-600 dark:text-indigo-400 underline"
+                  >
+                    mr.sdn29102010@gmail.com
+                  </a>
+                  .
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText('mr.sdn29102010@gmail.com').catch(() => {});
+                  setCopiedEmail(true);
+                  window.setTimeout(() => setCopiedEmail(false), 2500);
+                }}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                {copiedEmail ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Copy email</span>
+                  </>
+                )}
+              </button>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl border border-slate-200 dark:border-slate-800">

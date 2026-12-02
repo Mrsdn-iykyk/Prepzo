@@ -90,18 +90,18 @@ service cloud.firestore {
       data.keys().hasOnly([
         'ownerId', 'selectedSubjectIds', 'profile', 'exams',
         'availability', 'chapterProgress', 'studyGoals', 'paperScores',
-        'mistakes', 'completedFinalPrepKeys', 'pinnedTasks', 'createdAt', 'updatedAt'
+        'mistakes', 'completedFinalPrepKeys', 'pinnedTasks', 'focusHistory', 'createdAt', 'updatedAt'
       ]) &&
       data.ownerId is string && isValidId(data.ownerId) &&
       data.ownerId == request.auth.uid &&
       data.selectedSubjectIds is list && data.selectedSubjectIds.size() <= 16 &&
       (data.selectedSubjectIds.size() == 0 || (data.selectedSubjectIds[0] is string && data.selectedSubjectIds[0].size() <= 40)) &&
       isValidCloudProfileMap(data.profile) &&
-      data.exams is list && data.exams.size() <= 20 &&
+      data.exams is list && data.exams.size() <= 25 &&
       (data.exams.size() == 0 || data.exams[0] is map) &&
       data.availability is list && data.availability.size() <= 7 &&
       (data.availability.size() == 0 || data.availability[0] is map) &&
-      data.chapterProgress is list && data.chapterProgress.size() <= 250 &&
+      data.chapterProgress is list && data.chapterProgress.size() <= 350 &&
       (data.chapterProgress.size() == 0 || data.chapterProgress[0] is map) &&
       data.studyGoals is list && data.studyGoals.size() <= 100 &&
       (data.studyGoals.size() == 0 || data.studyGoals[0] is map) &&
@@ -110,12 +110,16 @@ service cloud.firestore {
       data.mistakes is list && data.mistakes.size() <= 200 &&
       (data.mistakes.size() == 0 || data.mistakes[0] is map) &&
       (!('completedFinalPrepKeys' in data) || (
-        data.completedFinalPrepKeys is list && data.completedFinalPrepKeys.size() <= 100 &&
+        data.completedFinalPrepKeys is list && data.completedFinalPrepKeys.size() <= 150 &&
         (data.completedFinalPrepKeys.size() == 0 || (data.completedFinalPrepKeys[0] is string && data.completedFinalPrepKeys[0].size() <= 100))
       )) &&
       (!('pinnedTasks' in data) || (
         data.pinnedTasks is list && data.pinnedTasks.size() <= 100 &&
         (data.pinnedTasks.size() == 0 || data.pinnedTasks[0] is map)
+      )) &&
+      (!('focusHistory' in data) || (
+        data.focusHistory is list && data.focusHistory.size() <= 40 &&
+        (data.focusHistory.size() == 0 || data.focusHistory[0] is map)
       )) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
@@ -173,7 +177,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'selectedSubjectIds', 'profile', 'exams', 'availability',
           'chapterProgress', 'studyGoals', 'paperScores', 'mistakes',
-          'completedFinalPrepKeys', 'pinnedTasks', 'updatedAt'
+          'completedFinalPrepKeys', 'pinnedTasks', 'focusHistory', 'updatedAt'
         ]);
       allow delete: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
     }

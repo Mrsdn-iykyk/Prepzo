@@ -448,5 +448,162 @@ test('Extended cloud snapshot restores completedFinalPrepKeys, pinnedTasks, chap
   assert.throws(() => store.getUserDashboardBundle(fb.userId), /not found/i);
 });
 
+test('Focus pause/resume, 40m chapter study tracking, notifications, and focusHistory cloud sync', () => {
+  const store = new PrepzoStore(':memory:');
+  const student = store.registerUser({
+    email: 'focus.time@example.com',
+    password: 'StrongPassword1!',
+    nickname: 'Focus Tester',
+    age: 15,
+    guardianEmail: 'parent.focus@example.com',
+    consentAccepted: true,
+  });
+
+  // Start Pomodoro session on ch-math-1
+  const started = store.startFocusSession(student.userId, {
+    subjectId: 'subj-math',
+    chapterId: 'ch-math-1',
+    targetMinutes: 45,
+    mode: 'pomodoro',
+  });
+  assert.equal(started.mode, 'pomodoro');
+  assert.equal(started.pausedAt, null);
+
+  // Pause & resume cleanly
+  const paused = store.pauseOrResumeFocusSession(student.userId, started.id, 'pause');
+  assert.ok(paused.pausedAt);
+  const resumed = store.pauseOrResumeFocusSession(student.userId, started.id, 'resume');
+  assert.equal(resumed.pausedAt, null);
+
+  // Track tab-switch distraction shield count
+  const distRes = store.recordFocusDistraction(student.userId, started.id);
+  assert.equal(distRes.distractionCount, 1);
+
+  // Save 40 minutes early (never discarded!)
+  const done = store.completeFocusSession(student.userId, {
+    sessionId: started.id,
+    actualMinutes: 40,
+    aborted: false,
+    distractionCount: 1,
+  });
+  assert.equal(done.session.actualMinutes, 40);
+  assert.equal(done.session.distractionCount, 1);
+
+  // Verify chapter progress, focusHistory, and notifications reflect the 40m session
+  const bundle = store.getUserDashboardBundle(student.userId);
+  const ch = bundle.chapters.find((c) => c.chapterId === 'ch-math-1')!;
+  assert.equal(ch.studiedMinutes, 40);
+  assert.equal(ch.focusSessionsCount, 1);
+  assert.equal(bundle.focusHistory[0]?.actualMinutes, 40);
+  assert.equal(
+    bundle.notifications.some((n) => n.title.includes('40m') && n.title.includes(ch.title)),
+    true
+  );
+
+  // Also test manual chapter study minutes when marking chapter completed
+  store.updateChapterRoadmap(student.userId, 'ch-math-2', {
+    markCompleted: true,
+    studiedMinutesToAdd: 35,
+  });
+  const bundleAfterManual = store.getUserDashboardBundle(student.userId);
+  const ch2 = bundleAfterManual.chapters.find((c) => c.chapterId === 'ch-math-2')!;
+  assert.equal(ch2.isCompleted, true);
+  assert.equal(ch2.studiedMinutes, 35);
+});
+
+test('Optional & Mainstream CBSE NCERT subjects (IT 402, AI 417, Sanskrit 122, Hindi A/B, Computer 165) + welcome guide notification', () => {
+  const store = new PrepzoStore(':memory:');
+  const student = store.registerUser({
+    email: 'optional.subjects@example.com',
+    password: 'StrongPassword1!',
+    nickname: 'Ananya Opt',
+    age: 15,
+    guardianEmail: 'parent.opt@example.com',
+    consentAccepted: true,
+    selectedSubjectIds: [
+      'subj-math',
+      'subj-sci',
+      'subj-eng',
+      'subj-sst',
+      'subj-it',
+      'subj-ai',
+      'subj-sanskrit',
+      'subj-hindi-a',
+      'subj-hindi-b',
+      'subj-ca',
+      'subj-agri',
+    ],
+  });
+
+  const bundle = store.getUserDashboardBundle(student.userId);
+  assert.equal(bundle.availableSubjects.length, 12);
+  assert.equal(bundle.subjects.find((s) => s.id === 'subj-it')?.chapters.length, 9);
+  assert.equal(bundle.subjects.find((s) => s.id === 'subj-ai')?.chapters.length, 12);
+  assert.equal(bundle.subjects.find((s) => s.id === 'subj-sanskrit')?.chapters.length, 12);
+  assert.equal(bundle.subjects.find((s) => s.id === 'subj-hindi-a')?.chapters.length, 17);
+  assert.equal(bundle.subjects.find((s) => s.id === 'subj-hindi-b')?.chapters.length, 16);
+  assert.equal(bundle.subjects.find((s) => s.id === 'subj-ca')?.chapters.length, 3);
+  assert.equal(bundle.subjects.find((s) => s.id === 'subj-agri')?.chapters.length, 11);
+
+  // Welcome guide & how-to-use notification seeded automatically
+  assert.equal(
+    bundle.notifications.some((n) => n.type === 'welcome_guide' && n.title.includes('Welcome to PREPZO')),
+    true
+  );
+
+  // Student can toggle off an optional subject cleanly
+  store.updateSelectedSubjects(student.userId, ['subj-math', 'subj-sci', 'subj-eng', 'subj-sst', 'subj-it', 'subj-ai']);
+  const afterToggle = store.getUserDashboardBundle(student.userId);
+  assert.equal(afterToggle.subjects.length, 6);
+  assert.equal(afterToggle.subjects.some((s) => s.id === 'subj-sanskrit'), false);
+  assert.equal(afterToggle.subjects.some((s) => s.id === 'subj-it'), true);
+});
+
+test('Profile editor updates age, classLevel, school, avatarColor, and mathVariant with strict per-user isolation', () => {
+  const store = new PrepzoStore(':memory:');
+  const studentA = store.registerUser({
+    email: 'profile.a@example.com',
+    password: 'StrongPassword1!',
+    nickname: 'Aarav P.',
+    age: 15,
+    guardianEmail: 'parent.pa@example.com',
+    consentAccepted: true,
+  });
+  const studentB = store.registerUser({
+    email: 'profile.b@example.com',
+    password: 'StrongPassword2!',
+    nickname: 'Riya K.',
+    age: 14,
+    guardianEmail: 'parent.pb@example.com',
+    consentAccepted: true,
+  });
+
+  store.updateExamsAndAvailability(studentA.userId, {
+    profile: {
+      nickname: 'Aarav Sharma',
+      age: 16,
+      classLevel: 'Class 10',
+      school: 'Kendriya Vidyalaya Salt Lake',
+      avatarColor: '#059669',
+      mathVariant: 'Basic',
+    },
+  });
+
+  const bundleA = store.getUserDashboardBundle(studentA.userId);
+  assert.equal(bundleA.profile.nickname, 'Aarav Sharma');
+  assert.equal(bundleA.profile.age, 16);
+  assert.equal(bundleA.profile.classLevel, 'Class 10');
+  assert.equal(bundleA.profile.school, 'Kendriya Vidyalaya Salt Lake');
+  assert.equal(bundleA.profile.avatarColor, '#059669');
+  assert.equal(bundleA.profile.mathVariant, 'Basic');
+
+  const bundleB = store.getUserDashboardBundle(studentB.userId);
+  assert.equal(bundleB.profile.school, '');
+  assert.equal(bundleB.profile.age, 14);
+  assert.equal(bundleB.profile.nickname, 'Riya K.');
+});
+
+
+
 
 

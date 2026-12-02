@@ -20,6 +20,13 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
+import {
+  buildProfileSyncSignature,
+  computeBackoffDelayMs,
+  estimateUtf8Bytes,
+  isNotFoundFirestoreError,
+  isRetryableFirestoreError,
+} from '../engine/cloudSyncUtils';
 import type { DashboardBundle } from '../types/app';
 import {
   auth,
@@ -30,6 +37,38 @@ import {
   OperationType,
   reportFirebaseConfigIssue,
 } from './config';
+
+// In-memory cache per UID to eliminate redundant Firestore reads & profile writes under high traffic
+const lastProfileSigByUid = new Map<string, string>();
+const knownCloudStateExistsByUid = new Set<string>();
+const knownProfileExistsByUid = new Set<string>();
+
+export function clearCloudSyncMemoryCache(uid?: string): void {
+  if (uid) {
+    lastProfileSigByUid.delete(uid);
+    knownCloudStateExistsByUid.delete(uid);
+    knownProfileExistsByUid.delete(uid);
+  } else {
+    lastProfileSigByUid.clear();
+    knownCloudStateExistsByUid.clear();
+    knownProfileExistsByUid.clear();
+  }
+}
+
+async function runWithTransientRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn();
+    } catch (error) {
+      attempt += 1;
+      if (attempt >= maxAttempts || !isRetryableFirestoreError(error)) {
+        throw error;
+      }
+      await new Promise((resolve) => globalThis.setTimeout(resolve, computeBackoffDelayMs(attempt - 1)));
+    }
+  }
+}
 
 export interface CloudBackupSnapshot {
   selectedSubjectIds: string[];
@@ -74,6 +113,8 @@ export interface CloudBackupSnapshot {
     totalQuestionsPractised: number;
     pyqQuestionsPractised: number;
     checklistCompletedIds: string[];
+    studiedMinutes: number;
+    focusSessionsCount: number;
   }>;
   studyGoals: Array<{
     subjectId: string | null;
@@ -117,6 +158,16 @@ export interface CloudBackupSnapshot {
     actualMinutes: number;
     status: string;
     isPinned: boolean;
+  }>;
+  focusHistory: Array<{
+    subjectId: string;
+    chapterId: string;
+    title: string;
+    mode: string;
+    targetMinutes: number;
+    actualMinutes: number;
+    startedAt: string;
+    endedAt: string | null;
   }>;
 }
 
@@ -195,6 +246,7 @@ export async function reloadFirebaseVerificationStatus(): Promise<boolean> {
 }
 
 export async function signOutFirebase(): Promise<void> {
+  clearCloudSyncMemoryCache(auth.currentUser?.uid);
   await signOut(auth);
 }
 
@@ -220,7 +272,7 @@ export function buildCloudSnapshotFromBundle(bundle: DashboardBundle): CloudBack
       streakFreezes: Math.max(0, Math.min(100, Math.round(bundle.gamification.streakFreezes))),
       leaderboardOptIn: Boolean(bundle.profile.leaderboardOptIn),
     },
-    exams: bundle.exams.slice(0, 20).map((exam) => ({
+    exams: bundle.exams.slice(0, 25).map((exam) => ({
       subjectId: exam.subjectId,
       examDate: exam.examDate,
       targetScore: exam.targetScore,
@@ -248,9 +300,11 @@ export function buildCloudSnapshotFromBundle(bundle: DashboardBundle): CloudBack
           c.lastConceptCheckScore !== null ||
           c.lastRecallScore !== null ||
           c.lastTestScore !== null ||
-          c.checklistCompletedIds.length > 0,
+          c.checklistCompletedIds.length > 0 ||
+          c.studiedMinutes > 0 ||
+          c.focusSessionsCount > 0,
       )
-      .slice(0, 250)
+      .slice(0, 350)
       .map((c) => ({
         chapterId: c.chapterId,
         state: c.state,
@@ -268,6 +322,8 @@ export function buildCloudSnapshotFromBundle(bundle: DashboardBundle): CloudBack
         totalQuestionsPractised: c.totalQuestionsPractised,
         pyqQuestionsPractised: c.pyqQuestionsPractised,
         checklistCompletedIds: c.checklistCompletedIds.slice(0, 20),
+        studiedMinutes: Math.max(0, Math.round(c.studiedMinutes || 0)),
+        focusSessionsCount: Math.max(0, Math.round(c.focusSessionsCount || 0)),
       })),
     studyGoals: bundle.studyGoals.slice(0, 100).map((g) => ({
       subjectId: g.subjectId,
@@ -302,7 +358,7 @@ export function buildCloudSnapshotFromBundle(bundle: DashboardBundle): CloudBack
     })),
     completedFinalPrepKeys: bundle.finalPrepChecklist
       .filter((item) => item.completed)
-      .slice(0, 100)
+      .slice(0, 150)
       .map((item) => `${item.subjectId}::${item.itemKey}`.slice(0, 100)),
     pinnedTasks: bundle.tasks
       .filter((t) => t.isPinned || t.status === 'done' || t.status === 'partly_done')
@@ -318,7 +374,28 @@ export function buildCloudSnapshotFromBundle(bundle: DashboardBundle): CloudBack
         status: t.status,
         isPinned: Boolean(t.isPinned),
       })),
+    focusHistory: bundle.focusHistory
+      .filter((f) => f.status === 'completed')
+      .slice(0, 30)
+      .map((f) => ({
+        subjectId: f.subjectId,
+        chapterId: f.chapterId,
+        title: f.title.slice(0, 160),
+        mode: f.mode || 'deep',
+        targetMinutes: f.targetMinutes,
+        actualMinutes: f.actualMinutes,
+        startedAt: f.startedAt,
+        endedAt: f.endedAt,
+      })),
   };
+
+  // Safeguard well below Firestore 1 MiB document ceiling under extreme multi-year history
+  if (estimateUtf8Bytes(snapshot) > 880_000) {
+    snapshot.mistakes = snapshot.mistakes.slice(0, 100);
+    snapshot.pinnedTasks = snapshot.pinnedTasks.slice(0, 50);
+    snapshot.paperScores = snapshot.paperScores.slice(0, 60);
+    snapshot.focusHistory = snapshot.focusHistory.slice(0, 15);
+  }
   return snapshot;
 }
 
@@ -327,62 +404,89 @@ export async function backupBundleToFirestore(
   email: string,
   bundle: DashboardBundle,
 ): Promise<void> {
-  const profilePath = `users/${uid}/private/profile`;
-  const profileRef = doc(db, 'users', uid, 'private', 'profile');
   const snapshot = buildCloudSnapshotFromBundle(bundle);
+  const profileSig = buildProfileSyncSignature(email, snapshot.profile);
+  const shouldSyncProfile =
+    !knownProfileExistsByUid.has(uid) || lastProfileSigByUid.get(uid) !== profileSig;
 
-  try {
-    const existingProfile = await getDoc(profileRef);
-    if (!existingProfile.exists()) {
-      await setDoc(profileRef, {
-        ownerId: uid,
-        email: email.slice(0, 200),
-        nickname: snapshot.profile.nickname,
-        mathVariant: snapshot.profile.mathVariant,
-        englishCourse: snapshot.profile.englishCourse,
-        bengaliCourse: snapshot.profile.bengaliCourse,
-        onboardingCompleted: snapshot.profile.onboardingCompleted,
-        totalXp: snapshot.profile.totalXp,
-        streakDays: snapshot.profile.streakDays,
-        longestStreak: snapshot.profile.longestStreak,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+  if (shouldSyncProfile) {
+    const profilePath = `users/${uid}/private/profile`;
+    const profileRef = doc(db, 'users', uid, 'private', 'profile');
+    const profileUpdatePayload = {
+      nickname: snapshot.profile.nickname,
+      mathVariant: snapshot.profile.mathVariant,
+      englishCourse: snapshot.profile.englishCourse,
+      bengaliCourse: snapshot.profile.bengaliCourse,
+      onboardingCompleted: snapshot.profile.onboardingCompleted,
+      totalXp: snapshot.profile.totalXp,
+      streakDays: snapshot.profile.streakDays,
+      longestStreak: snapshot.profile.longestStreak,
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      await runWithTransientRetry(async () => {
+        if (knownProfileExistsByUid.has(uid)) {
+          await updateDoc(profileRef, profileUpdatePayload);
+          return;
+        }
+        try {
+          await updateDoc(profileRef, profileUpdatePayload);
+          knownProfileExistsByUid.add(uid);
+        } catch (err) {
+          if (!isNotFoundFirestoreError(err)) throw err;
+          await setDoc(profileRef, {
+            ownerId: uid,
+            email: email.slice(0, 200),
+            ...profileUpdatePayload,
+            createdAt: serverTimestamp(),
+          });
+          knownProfileExistsByUid.add(uid);
+        }
       });
-    } else {
-      await updateDoc(profileRef, {
-        nickname: snapshot.profile.nickname,
-        mathVariant: snapshot.profile.mathVariant,
-        englishCourse: snapshot.profile.englishCourse,
-        bengaliCourse: snapshot.profile.bengaliCourse,
-        onboardingCompleted: snapshot.profile.onboardingCompleted,
-        totalXp: snapshot.profile.totalXp,
-        streakDays: snapshot.profile.streakDays,
-        longestStreak: snapshot.profile.longestStreak,
-        updatedAt: serverTimestamp(),
-      });
+      lastProfileSigByUid.set(uid, profileSig);
+    } catch (error) {
+      if (isNotFoundFirestoreError(error)) {
+        knownProfileExistsByUid.delete(uid);
+      }
+      handleFirestoreError(error, OperationType.WRITE, profilePath);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, profilePath);
   }
 
   const statePath = `users/${uid}/private/cloudState`;
   const stateRef = doc(db, 'users', uid, 'private', 'cloudState');
 
   try {
-    const existingState = await getDoc(stateRef);
-    if (!existingState.exists()) {
-      await setDoc(stateRef, {
-        ownerId: uid,
-        ...snapshot,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(stateRef, {
-        ...snapshot,
-        updatedAt: serverTimestamp(),
-      });
-    }
+    await runWithTransientRetry(async () => {
+      if (knownCloudStateExistsByUid.has(uid)) {
+        try {
+          await updateDoc(stateRef, {
+            ...snapshot,
+            updatedAt: serverTimestamp(),
+          });
+          return;
+        } catch (err) {
+          if (!isNotFoundFirestoreError(err)) throw err;
+          knownCloudStateExistsByUid.delete(uid);
+        }
+      }
+      try {
+        await updateDoc(stateRef, {
+          ...snapshot,
+          updatedAt: serverTimestamp(),
+        });
+        knownCloudStateExistsByUid.add(uid);
+      } catch (err) {
+        if (!isNotFoundFirestoreError(err)) throw err;
+        await setDoc(stateRef, {
+          ownerId: uid,
+          ...snapshot,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        knownCloudStateExistsByUid.add(uid);
+      }
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, statePath);
   }
@@ -426,6 +530,9 @@ function extractSnapshotFromFirestoreDoc(data: Record<string, unknown>): CloudBa
       : [],
     pinnedTasks: Array.isArray(data.pinnedTasks)
       ? (data.pinnedTasks as CloudBackupSnapshot['pinnedTasks'])
+      : [],
+    focusHistory: Array.isArray(data.focusHistory)
+      ? (data.focusHistory as CloudBackupSnapshot['focusHistory'])
       : [],
   };
 }
